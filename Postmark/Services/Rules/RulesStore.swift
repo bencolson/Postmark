@@ -52,7 +52,8 @@ final class RulesStore {
                 prompt: "Classify each attached file into one of: Call Sheets, Movement Orders, Risk Assessments, Storyboards, Treatments, Specs, Other, skip. Reply as a JSON array with filename and category fields.",
                 forward: ForwardConfig(
                     to: "REPLACE_WITH_YOUR_Silo_INBOUND_ADDRESS",
-                    onlyTypes: ["Call Sheets", "Movement Orders", "Risk Assessments", "Storyboards", "Treatments", "Specs"]
+                    onlyTypes: ["Call Sheets", "Movement Orders", "Risk Assessments", "Storyboards", "Treatments", "Specs"],
+                    includeBodyPDF: true
                 )
             )
         )

@@ -24,4 +24,8 @@ struct MailMessage: Identifiable {
     /// the poller's AppleScript attachment list is always empty (Mail errors -1728).
     var attachmentsResolved = false
     var body: String = ""   // filled lazily by MailPoller when needed
+    /// Parsed MIME body part (HTML/plain + cid map), captured during attachment
+    /// resolution so the forwarder can render the body to a PDF without a second
+    /// `source of m` fetch. Nil until `MailBridge.resolveMessage` runs.
+    var bodyPart: MIMEParser.MessageBody?
 }

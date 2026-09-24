@@ -19,7 +19,7 @@ final class CategoryExecutor {
         let errors: [String]
     }
 
-    func execute(rule: Rule, message: MailMessage) async -> Result {
+    func execute(rule: Rule, message: MailMessage, includeBodyPDF: Bool = true) async -> Result {
         var errors: [String] = []
         var attempted = false
 
@@ -76,7 +76,7 @@ final class CategoryExecutor {
         if let forwardTo = action.forwardTo?.trimmingCharacters(in: .whitespacesAndNewlines), !forwardTo.isEmpty {
             attempted = true
             await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
-            let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo)
+            let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
             outcome.errors.forEach { errors.append($0) }
         }
 

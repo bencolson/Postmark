@@ -64,6 +64,16 @@ struct AttachmentConfig: Codable {
 struct ForwardConfig: Codable, Equatable {
     var to: String
     var onlyTypes: [String]
+
+    /// When true (default), the original message body is rendered to a PDF
+    /// (`message-body.pdf`) and attached to every forward — Silo can only
+    /// ingest attachments, so an inline-HTML call sheet needs its body shipped
+    /// as one. Optional so pre-existing rule files without the key still
+    /// decode — those get the new behaviour via `includeBodyPDFOrDefault`,
+    /// which defaults to true.
+    var includeBodyPDF: Bool? = nil
+
+    var includeBodyPDFOrDefault: Bool { includeBodyPDF ?? true }
 }
 
 /// A single message's triage outcome, for the digest and the analysis store.

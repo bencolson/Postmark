@@ -16,12 +16,28 @@ import Foundation
 /// zero-length parts are skipped.
 enum MIMEParser {
 
+    /// The message's textual body parts, extracted from the same MIME walk the
+    /// attachment recovery uses. `html`/`plain` are the first leaf of each kind;
+    /// `cidParts` maps every `Content-ID` (angle brackets stripped) to the
+    /// part's decoded bytes and its MIME type so inline `cid:` images can be
+    /// inlined as data URIs when rendering the body.
+    struct MessageBody {
+        var html: String?
+        var plain: String?
+        var cidParts: [String: (mime: String, data: Data)] = [:]
+
+        var isEmpty: Bool {
+            (html == nil || html?.isEmpty == true) && (plain == nil || plain?.isEmpty == true)
+        }
+    }
+
     fileprivate struct Part {
         var contentType = "text/plain"
         var boundary: String?
         var encoding: String?
         var dispositionFilename: String?
         var contentTypeName: String?
+        var contentID: String?
         var body = ""
 
         var filename: String? { dispositionFilename ?? contentTypeName }
@@ -34,6 +50,17 @@ enum MIMEParser {
         var attachments: [MailAttachment] = []
         collectAttachments(from: Part(parsing: normalized), into: &attachments)
         return attachments
+    }
+
+    /// Extract the textual body parts (and `Content-ID` → bytes map) from a raw
+    /// RFC822 message. Pairs with `parse`: both walk the same source, so a
+    /// single `source of m` fetch services attachment recovery and body
+    /// rendering alike.
+    static func body(source: String) -> MessageBody {
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+        var result = MessageBody()
+        collectBody(from: Part(parsing: normalized), into: &result)
+        return result
     }
 
     // MARK: - Tree walk
@@ -50,6 +77,35 @@ enum MIMEParser {
         guard let data = decodedBody(of: part) else { return }
         guard !data.isEmpty else { return }
         out.append(MailAttachment(name: name, size: data.count, data: data))
+    }
+
+    private static func collectBody(from part: Part, into out: inout MessageBody) {
+        if part.contentType.hasPrefix("multipart/") {
+            guard let boundary = part.boundary, !boundary.isEmpty else { return }
+            for child in splitMultipart(body: part.body, boundary: boundary) {
+                collectBody(from: child, into: &out)
+            }
+            return
+        }
+        guard let data = decodedBody(of: part), !data.isEmpty else { return }
+        switch part.contentType.lowercased() {
+        case "text/html":
+            if out.html == nil { out.html = textString(from: data) }
+        case "text/plain":
+            if out.plain == nil { out.plain = textString(from: data) }
+        default:
+            break
+        }
+        if let cid = part.contentID, !cid.isEmpty {
+            out.cidParts[cid] = (mime: part.contentType, data: data)
+        }
+    }
+
+    /// Best-effort UTF-8 decode of a text leaf, falling back to Latin-1 for
+    /// messages whose bodies ship in a legacy 8-bit charset without declaring it.
+    private static func textString(from data: Data) -> String {
+        if let s = String(data: data, encoding: .utf8) { return s }
+        return String(data: data, encoding: .isoLatin1) ?? ""
     }
 
     // MARK: - Part construction
@@ -221,6 +277,11 @@ private extension MIMEParser.Part {
                 dispositionFilename = params["filename"]
             case "content-transfer-encoding":
                 encoding = value
+            case "content-id":
+                let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                contentID = (v.hasPrefix("<") && v.hasSuffix(">"))
+                    ? String(v.dropFirst().dropLast())
+                    : v
             default:
                 break
             }

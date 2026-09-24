@@ -19,16 +19,31 @@ final class SiloForwarder {
         message: MailMessage,
         toForward: [(attachment: MailAttachment, category: String)],
         address: String,
-        onlyTypes: [String]
+        onlyTypes: [String],
+        includeBodyPDF: Bool = true
     ) async -> Outcome {
         var outcome = Outcome()
         let eligible = toForward.filter { onlyTypes.contains($0.category) }
-        guard !eligible.isEmpty else { return outcome }
+
+        // The forward is allowed with zero eligible doc attachments when the
+        // body PDF is wanted: for an inline-HTML call sheet the body *is* the
+        // document, and without a rendered PDF Silo silently drops the
+        // body-only forward. The `!attachFiles.isEmpty` guard below is the real
+        // send condition — it now means "≥1 eligible doc attachment OR the body
+        // PDF actually rendered".
+        let bodyPDFWanted = includeBodyPDF && !(message.bodyPart?.isEmpty ?? true)
+        guard !eligible.isEmpty || bodyPDFWanted else { return outcome }
 
         // Runtime guard: never send to a placeholder or an empty address.
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
-            outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
+            // A refused doc forward is a real failure (documents are lost); a
+            // refused body-PDF-only forward is just a config warning. Keep the
+            // error out of the per-message digest so an unconfigured install
+            // does not flag every triaged message.
+            if !eligible.isEmpty {
+                outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
+            }
             await ActivityLog.shared.record(
                 "Silo forward refused — inbound address placeholder/empty",
                 kind: .silo,
@@ -55,9 +70,19 @@ final class SiloForwarder {
             }
         }
 
+        // The body PDF rides in as an extra attachment (best-effort — a render
+        // failure never blocks the real attachments from going out).
+        var bodyPDFFilename: String?
+        if bodyPDFWanted {
+            if let bodyPDF = try await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
+                attachFiles.append((bodyPDF.path, bodyPDF.filename))
+                bodyPDFFilename = bodyPDF.filename
+            }
+        }
+
         guard !attachFiles.isEmpty else {
             await ActivityLog.shared.record(
-                "Silo forward skipped — eligible document attachment(s) failed to save on disk",
+                "Silo forward skipped — no eligible documents saved and no body PDF rendered",
                 kind: .silo,
                 level: .warn,
                 messageID: message.id
@@ -76,6 +101,12 @@ final class SiloForwarder {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
             } else {
+                // A body-only forward (inline-HTML call sheet, no eligible
+                // attachments) would otherwise report as forwarded-nothing —
+                // record the body PDF so the digest and log reflect the send.
+                if outcome.forwarded.isEmpty, bodyPDFFilename != nil {
+                    outcome.forwarded.append("Body PDF")
+                }
                 // Mask the committed address: never log the raw inbound token.
                 await ActivityLog.shared.record(
                     "Forwarded to Silo: \(outcome.forwarded.joined(separator: ", ")) — inbound configured",
@@ -96,7 +127,7 @@ final class SiloForwarder {
     /// arbitrary address (the per-rule `forwardTo` action, e.g. a bookkeeping
     /// or Hubdoc-style inbox). Unlike `forward`, there is no category gate: the
     /// entire message goes, attachments or not.
-    func forwardWholeMessage(message: MailMessage, to address: String) async -> Outcome {
+    func forwardWholeMessage(message: MailMessage, to address: String, includeBodyPDF: Bool = true) async -> Outcome {
         var outcome = Outcome()
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
@@ -125,14 +156,22 @@ final class SiloForwarder {
             }
         }
 
+        // Best-effort body PDF — receipts that are HTML-in-body now forward
+        // usefully instead of arriving at the destination as a bare stub.
+        if includeBodyPDF, !(message.bodyPart?.isEmpty ?? true) {
+            if let bodyPDF = try await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
+                attachFiles.append((bodyPDF.path, bodyPDF.filename))
+            }
+        }
+
         // Never send an empty shell. A receipt forward with zero attachments is
         // a useless body-only stub (the reported "no content / no attachments"
-        // spam). Skip whenever nothing was saved to disk, regardless of whether
-        // the message reported attachments — attachment data can fail to resolve
-        // even when the MIME source listed filenames, and a resolved-but-empty
-        // list must not produce a forward either.
+        // spam). Skip whenever nothing was saved to disk — attachments, or the
+        // rendered body PDF — regardless of whether the message reported
+        // attachments, since attachment data can fail to resolve even when the
+        // MIME source listed filenames.
         guard !attachFiles.isEmpty else {
-            outcome.errors.append("0 attachment(s) saved on disk — receipt forward skipped, no empty message sent")
+            outcome.errors.append("0 attachment(s) and no body PDF saved on disk — receipt forward skipped, no empty message sent")
             await ActivityLog.shared.record(
                 "Forward skipped — 0 attachment(s) saved (no empty message sent)",
                 kind: .silo,
@@ -195,5 +234,43 @@ final class SiloForwarder {
         }
         await ActivityLog.shared.record("Saved \(savedPaths.count) attachment\(savedPaths.count == 1 ? "" : "s") for forward", kind: .silo, messageID: message.id)
         return savedPaths
+    }
+
+    /// Render the message's original body to a PDF in `folder` (best-effort, see
+    /// `BodyPDFRenderer` for the reliability policy). Returns the saved path and
+    /// the filename used; on failure appends a non-fatal error to `outcome` and
+    /// returns nil so the real attachments still go out.
+    ///
+    /// The filename is `message-body.pdf` unless a real attachment already took
+    /// that name (Silo files per-email shoot-date folders, so a plain txt or
+    /// other doc could collide) — then it is `message-body-N.pdf`. Silo's
+    /// content-hash dedup means re-indexing the same body always converges on
+    /// one row regardless of which suffix was used.
+    private func renderBodyPDF(of message: MailMessage, into folder: URL, outcome: inout Outcome) async -> (path: String, filename: String)? {
+        do {
+            guard let bodyPart = message.bodyPart, !bodyPart.isEmpty else { return nil }
+            let pdfData = try await BodyPDFRenderer.render(body: bodyPart)
+            var name = "message-body.pdf"
+            var dest = folder.appendingPathComponent(name)
+            var suffix = 2
+            while FileManager.default.fileExists(atPath: dest.path) {
+                name = "message-body-\(suffix).pdf"
+                dest = folder.appendingPathComponent(name)
+                suffix += 1
+            }
+            try pdfData.write(to: dest)
+            let kib = pdfData.count / 1024
+            await ActivityLog.shared.record("Attached body PDF (\(kib) KiB)", kind: .silo, messageID: message.id)
+            return (dest.path, name)
+        } catch {
+            outcome.errors.append("body PDF render failed (\(error.localizedDescription)) — forwarded attachments only")
+            await ActivityLog.shared.record(
+                "Body PDF render failed (\(error.localizedDescription)) — forwarded attachments only",
+                kind: .silo,
+                level: .warn,
+                messageID: message.id
+            )
+            return nil
+        }
     }
 }

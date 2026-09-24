@@ -72,9 +72,17 @@ final class MailBridge {
     /// of m` returns the whole RFC822 message and MIMEParser walks it instead.
     /// An empty source (message not found) yields no attachments.
     static func resolveAttachments(for messageID: String) async throws -> [MailAttachment] {
+        try await resolveMessage(for: messageID).attachments
+    }
+
+    /// One `source of m` fetch, two results: the attachment list (as
+    /// `resolveAttachments`) plus the parsed MessageBody (for body→PDF
+    /// rendering on forward). The source can be ~1.8 MB, so callers must never
+    /// fetch it twice for the same message. An empty source (message not found)
+    /// yields empty attachments and an empty body.
+    static func resolveMessage(for messageID: String) async throws -> (attachments: [MailAttachment], body: MIMEParser.MessageBody) {
         let raw = try await executeAppleScript(MailScripts.messageSource(messageID: messageID))
-        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        return MIMEParser.parse(source: raw)
+        return (MIMEParser.parse(source: raw), MIMEParser.body(source: raw))
     }
 
     /// In-process Mail liveness probe — no AppleScript, no TCC automation to

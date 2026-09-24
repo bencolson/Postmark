@@ -111,7 +111,9 @@ final class TriageCoordinator {
             // we cannot know whether a production doc exists, so retry next run.
             if !message.attachmentsResolved {
                 do {
-                    message.attachments = try await MailBridge.resolveAttachments(for: message.id)
+                    let resolved = try await MailBridge.resolveMessage(for: message.id)
+                    message.attachments = resolved.attachments
+                    message.bodyPart = resolved.body
                     message.attachmentsResolved = true
                     ActivityLog.shared.record(
                         "Resolved \(message.attachments.count) attachment(s) from MIME source",
@@ -150,7 +152,8 @@ final class TriageCoordinator {
                             message: message,
                             toForward: toForward,
                             address: stores.siloAddress,
-                            onlyTypes: rules.attachment.forward.onlyTypes
+                            onlyTypes: rules.attachment.forward.onlyTypes,
+                            includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault
                         )
                         forwarded = outcome.forwarded
                         forwardedCount += outcome.forwarded.count
@@ -180,7 +183,11 @@ final class TriageCoordinator {
             // 3. Category route — only in live mode.
             if actingEnabled {
                 let executor = CategoryExecutor(client: client, draftPrompt: actionRule.action.draftPrompt, forwarder: forwarder)
-                let outcome = await executor.execute(rule: actionRule, message: message)
+                let outcome = await executor.execute(
+                    rule: actionRule,
+                    message: message,
+                    includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault
+                )
                 outcome.errors.forEach { resultErrors.append($0) }
                 ActivityLog.shared.record(
                     "Route: \(actionRule.id) (\(actionRule.label))",
