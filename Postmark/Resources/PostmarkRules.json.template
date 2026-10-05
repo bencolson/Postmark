@@ -72,6 +72,16 @@
         "Treatments",
         "Specs"
       ]
+    },
+    "bodyDocs": {
+      "mode": "shadow",
+      "minKeywordHits": 2,
+      "keywords": [
+        "call sheet", "callsheet", "call time", "crew call", "unit call",
+        "unit base", "base camp", "movement order", "nearest hospital",
+        "nearest a&e", "shoot day", "shooting day", "risk assessment",
+        "sunrise", "sunset", "tech recce", "estimated wrap"
+      ]
     }
   }
 }

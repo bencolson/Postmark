@@ -111,6 +111,58 @@ final class SiloForwarder {
         return outcome
     }
 
+    /// Forward the message body, rendered to PDF, as a production doc in its
+    /// own right — for an inline-HTML call sheet that has no attachment. Only
+    /// called once the body pass has classified the body into an eligible
+    /// type; a render failure sends nothing (never an empty forward).
+    func forwardBodyDocument(message: MailMessage, category: String, address: String) async -> Outcome {
+        var outcome = Outcome()
+        let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
+            outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
+            await ActivityLog.shared.record(
+                "Silo body-doc forward refused — inbound address placeholder/empty",
+                kind: .silo,
+                level: .warn,
+                messageID: message.id
+            )
+            return outcome
+        }
+
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Postmark-body-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        guard let bodyPDF = await renderBodyPDF(of: message, into: folder, outcome: &outcome) else {
+            outcome.errors.append("body-doc forward skipped — body PDF did not render")
+            return outcome
+        }
+
+        let subject = "Production docs — \(message.subject)"
+        let body = "Auto-forwarded by Postmark (document in message body). Original sender: \(message.sender)."
+        do {
+            let r = try await MailBridge.executeAppleScript(
+                MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: [(bodyPDF.path, bodyPDF.filename)])
+            )
+            if r != "SENDOK" {
+                outcome.errors.append("forward: \(r)")
+                await ActivityLog.shared.record("Body-doc forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
+            } else {
+                outcome.forwarded.append(category)
+                await ActivityLog.shared.record(
+                    "Forwarded to Silo: \(category) (message body) — inbound configured",
+                    kind: .silo,
+                    messageID: message.id
+                )
+            }
+        } catch {
+            outcome.errors.append("forward: \(error.localizedDescription)")
+            await ActivityLog.shared.record("Body-doc forward error: \(error.localizedDescription)", kind: .silo, level: .error, messageID: message.id)
+        }
+        return outcome
+    }
+
     /// Forward the whole message — subject, body and every attachment — to an
     /// arbitrary address (the per-rule `forwardTo` action, e.g. a bookkeeping
     /// or Hubdoc-style inbox). Unlike `forward`, there is no category gate: the

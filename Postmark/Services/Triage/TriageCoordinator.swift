@@ -137,12 +137,16 @@ final class TriageCoordinator {
             )
             var resultErrors: [String] = []
             var forwarded: [String] = []
+            // Set when the attachment pass classified ≥1 attachment as an
+            // eligible doc — the body pass then stays out of the way.
+            var attachmentDocFound = false
 
             // 2. Attachment pass — runs for every message with attachments,
             //    independent of the message category (mirrors n8n's branch).
             if !message.attachments.isEmpty {
                 do {
                     let classified = try await attachmentClassifier.classify(message: message)
+                    attachmentDocFound = classified.contains { rules.attachment.forward.onlyTypes.contains($0.category) }
                     if actingEnabled {
                         let toForward = classified.compactMap { entry -> (MailAttachment, String)? in
                             guard let att = message.attachments.first(where: { $0.name == entry.filename }) else { return nil }
@@ -177,6 +181,52 @@ final class TriageCoordinator {
                         level: .error,
                         messageID: message.id
                     )
+                }
+            }
+
+            // 2b. Body-document pass — an inline-HTML call sheet has no
+            //     attachment, so step 2 never sees it. A keyword pre-filter
+            //     gates one extra classifier call that judges the body itself.
+            let bodyDocs = rules.attachment.bodyDocsOrDefault
+            if bodyDocs.modeValue != .off, !attachmentDocFound,
+               let bodyPart = message.bodyPart, !bodyPart.isEmpty {
+                let text = BodyDocDetector.plainText(of: message)
+                let hits = BodyDocDetector.matches(subject: message.subject, text: text, keywords: bodyDocs.keywords)
+                if hits.count >= max(1, bodyDocs.minKeywordHits) {
+                    let live = actingEnabled && bodyDocs.modeValue == .live
+                    do {
+                        let verdict = try await attachmentClassifier.classifyBody(message: message, text: text)
+                        let eligible = rules.attachment.forward.onlyTypes.contains(verdict.category)
+                        let dateNote = verdict.date.map { ", date \($0)" } ?? ""
+                        if eligible && live {
+                            let outcome = await forwarder.forwardBodyDocument(
+                                message: message,
+                                category: verdict.category,
+                                address: stores.siloAddress
+                            )
+                            forwarded += outcome.forwarded
+                            forwardedCount += outcome.forwarded.count
+                            outcome.errors.forEach { resultErrors.append($0) }
+                        } else {
+                            ActivityLog.shared.record(
+                                eligible
+                                    ? "Body-doc shadow: would forward message body as \(verdict.category)\(dateNote) to Silo — keywords: \(hits.joined(separator: ", "))"
+                                    : "Body-doc: body classified \(verdict.category), not forwarded — keywords: \(hits.joined(separator: ", "))",
+                                kind: .silo,
+                                messageID: message.id
+                            )
+                        }
+                    } catch {
+                        // In shadow the failure is only logged: it must not add
+                        // digest errors for a pass that sends nothing anyway.
+                        if live { resultErrors.append("body doc: \(error.localizedDescription)") }
+                        ActivityLog.shared.record(
+                            "Body-doc pass failed: \(error.localizedDescription)",
+                            kind: .silo,
+                            level: live ? .error : .warn,
+                            messageID: message.id
+                        )
+                    }
                 }
             }
 

@@ -15,23 +15,15 @@ final class AttachmentClassifier {
 
     /// One call per message. Returns per-attachment (filename, category, date?).
     func classify(message: MailMessage) async throws -> [(filename: String, category: String, date: String?)] {
-        let receivedDate = ISO8601DateFormatter().string(from: message.date)
-        let bodyExcerpt = String(message.body.prefix(1000))
-
         let list = message.attachments.enumerated().map { idx, att in
             let type = Self.mimeType(for: att.name)
             return "\(idx + 1). filename: \"\(att.name)\", type: \(type)"
         }.joined(separator: "\n")
 
-        let userMessage = prompt
-            .replacingOccurrences(of: "{{receivedDate}}", with: receivedDate)
-            .replacingOccurrences(of: "{{subject}}", with: message.subject)
-            .replacingOccurrences(of: "{{fromName}}", with: message.fromName)
-            .replacingOccurrences(of: "{{fromEmail}}", with: message.fromEmail)
-            .replacingOccurrences(of: "{{bodyExcerpt}}", with: bodyExcerpt)
-            .replacingOccurrences(of: "{{attachments}}", with: list.isEmpty ? "(none)" : list)
-
-        let raw = try await client.complete(systemPrompt: "", userMessage: userMessage)
+        let raw = try await client.complete(
+            systemPrompt: "",
+            userMessage: userMessage(for: message, bodyExcerpt: String(message.body.prefix(1000)), attachments: list)
+        )
 
         let results = parseResponse(raw, attachments: message.attachments)
         // Any attachment not returned by the LLM defaults to "skip".
@@ -39,6 +31,36 @@ final class AttachmentClassifier {
             results.first { $0.filename == att.name }
                 ?? (att.name, "skip", nil)
         }
+    }
+
+    /// Filename the body is presented under — the same name the forwarder
+    /// gives the rendered body PDF.
+    static let bodyDocFilename = "message-body.pdf"
+
+    /// Classify the message *body* as if it were an attachment, using the same
+    /// prompt (categories, skip-by-default, date extraction). For inline-HTML
+    /// call sheets, which arrive with no attachment. A longer excerpt than the
+    /// attachment pass, since the body is the document being judged.
+    func classifyBody(message: MailMessage, text: String) async throws -> (category: String, date: String?) {
+        let list = "1. filename: \"\(Self.bodyDocFilename)\", type: application/pdf "
+            + "(this is the email body itself, rendered to PDF — the email has no separate document attached; "
+            + "judge it from the email body excerpt above)"
+        let raw = try await client.complete(
+            systemPrompt: "",
+            userMessage: userMessage(for: message, bodyExcerpt: String(text.prefix(4000)), attachments: list)
+        )
+        let entry = parseResponse(raw, attachments: []).first { $0.filename == Self.bodyDocFilename }
+        return (entry?.category ?? "skip", entry?.date)
+    }
+
+    private func userMessage(for message: MailMessage, bodyExcerpt: String, attachments list: String) -> String {
+        prompt
+            .replacingOccurrences(of: "{{receivedDate}}", with: ISO8601DateFormatter().string(from: message.date))
+            .replacingOccurrences(of: "{{subject}}", with: message.subject)
+            .replacingOccurrences(of: "{{fromName}}", with: message.fromName)
+            .replacingOccurrences(of: "{{fromEmail}}", with: message.fromEmail)
+            .replacingOccurrences(of: "{{bodyExcerpt}}", with: bodyExcerpt)
+            .replacingOccurrences(of: "{{attachments}}", with: list.isEmpty ? "(none)" : list)
     }
 
     private func parseResponse(_ raw: String, attachments: [MailAttachment]) -> [(filename: String, category: String, date: String?)] {
