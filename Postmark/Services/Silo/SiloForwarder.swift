@@ -25,25 +25,20 @@ final class SiloForwarder {
         var outcome = Outcome()
         let eligible = toForward.filter { onlyTypes.contains($0.category) }
 
-        // The forward is allowed with zero eligible doc attachments when the
-        // body PDF is wanted: for an inline-HTML call sheet the body *is* the
-        // document, and without a rendered PDF Silo silently drops the
-        // body-only forward. The `!attachFiles.isEmpty` guard below is the real
-        // send condition — it now means "≥1 eligible doc attachment OR the body
-        // PDF actually rendered".
+        // Only forward when at least one attachment was classified as an
+        // eligible production doc. The body PDF rides along with real docs; it
+        // never justifies a forward on its own. (A body-only path was tried in
+        // 87c7a4d for inline-HTML call sheets, but this method is only reached
+        // for messages that *have* attachments, so in practice it forwarded
+        // every message whose attachments were all `skip` — signature images,
+        // logos — to Silo as a stray body PDF.)
+        guard !eligible.isEmpty else { return outcome }
         let bodyPDFWanted = includeBodyPDF && !(message.bodyPart?.isEmpty ?? true)
-        guard !eligible.isEmpty || bodyPDFWanted else { return outcome }
 
         // Runtime guard: never send to a placeholder or an empty address.
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
-            // A refused doc forward is a real failure (documents are lost); a
-            // refused body-PDF-only forward is just a config warning. Keep the
-            // error out of the per-message digest so an unconfigured install
-            // does not flag every triaged message.
-            if !eligible.isEmpty {
-                outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
-            }
+            outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
             await ActivityLog.shared.record(
                 "Silo forward refused — inbound address placeholder/empty",
                 kind: .silo,
@@ -71,18 +66,17 @@ final class SiloForwarder {
         }
 
         // The body PDF rides in as an extra attachment (best-effort — a render
-        // failure never blocks the real attachments from going out).
-        var bodyPDFFilename: String?
-        if bodyPDFWanted {
+        // failure never blocks the real attachments from going out). Only added
+        // once a real doc made it to disk, so it can never go out alone.
+        if bodyPDFWanted, !attachFiles.isEmpty {
             if let bodyPDF = try await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
                 attachFiles.append((bodyPDF.path, bodyPDF.filename))
-                bodyPDFFilename = bodyPDF.filename
             }
         }
 
         guard !attachFiles.isEmpty else {
             await ActivityLog.shared.record(
-                "Silo forward skipped — no eligible documents saved and no body PDF rendered",
+                "Silo forward skipped — no eligible documents saved on disk",
                 kind: .silo,
                 level: .warn,
                 messageID: message.id
@@ -101,12 +95,6 @@ final class SiloForwarder {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
             } else {
-                // A body-only forward (inline-HTML call sheet, no eligible
-                // attachments) would otherwise report as forwarded-nothing —
-                // record the body PDF so the digest and log reflect the send.
-                if outcome.forwarded.isEmpty, bodyPDFFilename != nil {
-                    outcome.forwarded.append("Body PDF")
-                }
                 // Mask the committed address: never log the raw inbound token.
                 await ActivityLog.shared.record(
                     "Forwarded to Silo: \(outcome.forwarded.joined(separator: ", ")) — inbound configured",

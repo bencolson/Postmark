@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 /// SQLite-backed store for per-message triage outcomes and the cooldown
-/// ledger. Message-ID is the primary key; `processed_at` drives both the 24h
+/// ledger. Message-ID is the primary key; `processed_at` drives both the
 /// cooldown window and retention pruning, so thousands of processed messages
 /// cost a few MB at most. Replaces the ad-hoc `cooldown.json`.
 @MainActor
@@ -13,10 +13,14 @@ final class AnalysisStore {
     /// telling SQLite to copy bound text before the caller's buffers disappear.
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    /// How long a processed message suppresses re-processing.
-    let cooldownTTL: TimeInterval = 24 * 60 * 60
-    /// Retention for analysis rows (beyond cooldown, for audit / the digest).
-    let retentionDays: Int = 14
+    /// Retention for analysis rows. Must exceed the largest polling window
+    /// (Settings caps it at 30 days) so a message still inside the window is
+    /// never forgotten and re-triaged.
+    let retentionDays: Int = 31
+    /// How long a processed message suppresses re-processing: for as long as
+    /// its row is retained. A 24h TTL re-triaged (and re-forwarded) every
+    /// read message left in the inbox once a day while `includeRead` is on.
+    var cooldownTTL: TimeInterval { TimeInterval(retentionDays * 24 * 60 * 60) }
 
     private var db: OpaquePointer?
 
