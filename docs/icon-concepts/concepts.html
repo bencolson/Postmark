@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Postmark Icon Concepts</title>
+<style>
+:root{--bg:#f4f4f6;--card:#fff;--ink:#1c1c1e;--sub:#6e6e73;--line:#e3e3e8;--bar:#ececf0}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121214;--card:#1c1c1f;--ink:#f2f2f7;--sub:#98989f;--line:#2c2c30;--bar:#2a2a2e}}
+:root[data-theme="dark"]{--bg:#121214;--card:#1c1c1f;--ink:#f2f2f7;--sub:#98989f;--line:#2c2c30;--bar:#2a2a2e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:28px;margin:0 0 4px;letter-spacing:-.01em}
+.lede{color:var(--sub);margin:0 0 20px;max-width:720px}
+.ways{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:24px}
+.ways button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:6px 14px;font:inherit;cursor:pointer}
+.ways button[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:20px}
+.hero{display:flex;justify-content:center;padding:6px 0 14px}
+.hero svg{width:220px;height:220px;filter:drop-shadow(0 10px 18px rgba(0,0,0,.18))}
+.card h2{font-size:17px;margin:0 0 4px}
+.card p{margin:0 0 14px;color:var(--sub);font-size:14px}
+.sizes{display:flex;align-items:flex-end;gap:14px;padding-top:12px;border-top:1px solid var(--line)}
+.sizes svg{display:block}
+.mb{margin-left:auto;display:flex;gap:10px;align-items:center;background:var(--bar);border-radius:6px;padding:4px 10px;color:var(--ink)}
+.mb svg{width:18px;height:18px}
+.tag{font-size:11px;color:var(--sub);text-transform:uppercase;letter-spacing:.06em}
+</style></head><body><main>
+<h1>Postmark icon concepts</h1>
+<p class="lede">SF Symbols grammar throughout: <code>envelope</code> geometry, round caps and joins, one stroke weight, and <code>doc.text.viewfinder</code>-style corner brackets. Each card shows the 1024 icon, the 32/16 pt slices, and a monochrome template glyph for the menu bar.</p>
+<div class="ways" id="ways"></div>
+<div class="grid" id="grid"></div>
+</main>
+<script>
+const WAYS={
+  "System Blue":{a:"#4A9BFF",b:"#0A5FD9",g:"#fff",k:"#FFD60A"},
+  "Graphite + Amber":{a:"#4A4D54",b:"#1B1C1F",g:"#F5F5F7",k:"#FFB020"},
+  "Postal Red":{a:"#FF5A4E",b:"#C9221A",g:"#fff",k:"#FFE08A"},
+  "Paper":{a:"#FBFAF7",b:"#E6E3DC",g:"#1F2329",k:"#E5484D"},
+};
+let way=(()=>{try{return localStorage.getItem("pm-way")}catch(e){}})()||"System Blue";
+
+// ---- primitives (1024 canvas, macOS 824 squircle grid) ----
+const SW=46;
+const bg=(c,id)=>`<defs><linearGradient id="g${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c.a}"/><stop offset="1" stop-color="${c.b}"/></linearGradient></defs>
+<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g${id})"/>`;
+const stroke=(col,w=SW)=>`fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"`;
+function brackets(x0,y0,x1,y1,L,r,col,w=SW){
+  return `<path ${stroke(col,w)} d="
+  M${x0},${y0+L} V${y0+r} Q${x0},${y0} ${x0+r},${y0} H${x0+L}
+  M${x1-L},${y0} H${x1-r} Q${x1},${y0} ${x1},${y0+r} V${y0+L}
+  M${x1},${y1-L} V${y1-r} Q${x1},${y1} ${x1-r},${y1} H${x1-L}
+  M${x0+L},${y1} H${x0+r} Q${x0},${y1} ${x0},${y1-r} V${y1-L}"/>`;}
+function envelope(x,y,w,h,col,sw=SW){
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h*.16}" ${stroke(col,sw)}/>
+  <path ${stroke(col,sw)} d="M${x+w*.07},${y+h*.1} L${x+w/2},${y+h*.58} L${x+w*.93},${y+h*.1}"/>`;}
+function envelopeFill(x,y,w,h,col,cut,sw=SW){
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h*.16}" fill="${col}"/>
+  <path ${stroke(cut,sw*.8)} d="M${x+w*.08},${y+h*.12} L${x+w/2},${y+h*.56} L${x+w*.92},${y+h*.12}"/>`;}
+
+// ---- concepts: each returns inner svg for a colorway; mono=true gives template glyph ----
+const C=[
+{n:"1 · Viewfinder Envelope",d:"The literal ask: doc.text.viewfinder with the document swapped for an envelope. Cleanest, most ‘SF Symbol’ of the set.",
+ f:(c,m)=>{const g=m?"#000":c.g;return brackets(222,222,802,802,150,70,g)+envelope(330,390,364,244,g);}},
+{n:"2 · Scan Line",d:"Concept 1 plus an accent scan beam. The traced area above the beam is tinted, so it reads as ‘being read’ rather than just framed.",
+ f:(c,m)=>{const g=m?"#000":c.g,k=m?"#000":c.k;return brackets(222,222,802,802,150,70,g)+
+  (m?"":`<defs><linearGradient id="sb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${k}" stop-opacity="0"/><stop offset="1" stop-color="${k}" stop-opacity=".38"/></linearGradient></defs><rect x="300" y="380" width="424" height="160" fill="url(#sb)"/>`)+
+  envelope(330,390,364,244,g)+`<path ${stroke(k,m?40:34)} d="M276,540 H748"/>`;}},
+{n:"3 · Letter Out",d:"An open envelope with a doc.text sheet rising out of it, brackets locked onto the sheet. Tells the actual story: pull the call sheet out of the mail.",
+ f:(c,m)=>{const g=m?"#000":c.g,cut=m?"#fff":c.b;return `
+  <rect x="392" y="262" width="240" height="330" rx="44" ${stroke(g,40)}/>
+  <path ${stroke(g,34)} d="M452,352 H572 M452,420 H572 M452,488 H530"/>
+  ${brackets(326,206,698,560,72,44,m?g:c.k,30)}
+  <path fill="${g}" d="M262,560 Q262,520 300,520 L404,520 L512,612 L620,520 L724,520 Q762,520 762,560 L762,742 Q762,792 712,792 L312,792 Q262,792 262,742 Z"/>
+  <path ${stroke(cut,30)} d="M292,770 L452,650 M732,770 L572,650"/>`;}},
+{n:"4 · Postmark Reticle",d:"The name pun. A filled envelope gets franked with a circular postmark that’s really a camera reticle; the wavy cancellation lines become scan lines.",
+ f:(c,m)=>{const g=m?"#000":c.g,cut=m?"#fff":c.b,k=m?"#000":c.k;return envelopeFill(232,402,480,330,g,cut)+
+  `<circle cx="694" cy="372" r="150" fill="${cut}"/>
+  <circle cx="694" cy="372" r="110" ${stroke(k,34)}/>
+  <path ${stroke(k,30)} d="M694,262 V302 M694,442 V482 M584,372 H624 M764,372 H804"/>
+  <circle cx="694" cy="372" r="18" fill="${k}"/>
+  <path ${stroke(k,26)} d="M236,302 q34,-26 68,0 t68,0 t68,0 t68,0 M236,362 q34,-26 68,0 t68,0 t68,0 t68,0"/>`;}},
+{n:"5 · Envelope + Badge",d:"How Apple composes symbols: envelope.fill as the hero, with a doc.text.viewfinder badge knocked out of the corner. Matches your menu-bar envelope.badge states.",
+ f:(c,m)=>{const g=m?"#000":c.g,cut=m?"#fff":c.b,k=m?"#000":c.k;return envelopeFill(220,300,520,360,g,cut)+
+  `<circle cx="690" cy="650" r="172" fill="${cut}"/><circle cx="690" cy="650" r="138" fill="${k}"/>
+  ${brackets(620,580,760,720,42,26,m?"#fff":c.b,22)}
+  <path ${stroke(m?"#fff":c.b,20)} d="M654,624 H726 M654,652 H726 M654,680 H704"/>`;}},
+{n:"6 · Window Envelope",d:"A business ‘window’ envelope where the window is the viewfinder — you see the document through the brackets. Most distinctive silhouette at 16 px.",
+ f:(c,m)=>{const g=m?"#000":c.g,cut=m?"#fff":c.b,k=m?"#000":c.k;return `
+  <rect x="212" y="292" width="600" height="440" rx="66" fill="${g}"/>
+  <rect x="300" y="430" width="300" height="196" rx="28" fill="${cut}"/>
+  <path ${stroke(m?"#000":c.g,26)} d="M340,486 H520 M340,530 H560 M340,574 H480"/>
+  ${brackets(272,402,628,654,58,34,k,28)}
+  <path ${stroke(cut,30)} d="M660,350 H760"/>`;}},
+];
+
+function svg(i,c,size,m,id){return `<svg viewBox="${m?"180 180 664 664":"0 0 1024 1024"}" width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">${m?"":bg(c,id)}${C[i].f(c,m)}</svg>`;}
+function render(){
+  const c=WAYS[way];
+  document.getElementById("ways").innerHTML=Object.keys(WAYS).map(k=>`<button aria-pressed="${k===way}" data-w="${k}">${k}</button>`).join("");
+  document.getElementById("grid").innerHTML=C.map((x,i)=>`<section class="card">
+   <div class="hero">${svg(i,c,220,false,"h"+i)}</div>
+   <h2>${x.n}</h2><p>${x.d}</p>
+   <div class="sizes"><div>${svg(i,c,64,false,"a"+i)}<div class="tag">32pt</div></div>
+   <div>${svg(i,c,32,false,"b"+i)}<div class="tag">16pt</div></div>
+   <div class="mb"><span class="tag">menu bar</span>${svg(i,c,18,true).replace(/#000/g,"currentColor")}</div></div></section>`).join("");
+}
+document.addEventListener("click",e=>{const w=e.target.dataset&&e.target.dataset.w;if(w){way=w;try{localStorage.setItem("pm-way",w)}catch(_){}render();}});
+render();
+</script></body></html>
