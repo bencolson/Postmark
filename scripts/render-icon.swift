@@ -1,12 +1,13 @@
 #!/usr/bin/env swift
-/// Renders the Postmark app icon (a white `envelope.badge.fill`-style glyph on a
-/// rounded-rect accent-gradient background) into a macOS `AppIcon.appiconset`,
-/// writing PNG slices + `Contents.json`. Xcode's asset-catalog compiler consumes
-/// this set directly.
+/// Renders the Postmark app icon (an envelope inside `doc.text.viewfinder`-style
+/// corner brackets, crossed by a scan line, on Apple Mail's blue gradient) into a
+/// macOS `AppIcon.appiconset`, writing PNG slices + `Contents.json`. Xcode's
+/// asset-catalog compiler consumes this set directly.
 ///
-/// The glyph is drawn with AppKit paths (not `NSImage(systemSymbolName:)`) so it
-/// builds deterministically across macOS SDK versions — see the plan's
-/// "fallback documented to `AppIcon.appiconset`" note.
+/// The design master is `scripts/icon/postmark-icon.svg`; this script draws the
+/// same geometry with CoreGraphics (1024-unit, y-down space) so it builds
+/// deterministically without an SVG renderer. Keep the two in sync. The menu-bar
+/// glyph (`Postmark/App/MenuBarGlyph.swift`) is the same art minus the scan line.
 ///
 ///   make render-icon   ->   swift scripts/render-icon.swift
 ///
@@ -39,81 +40,114 @@ let entries: [Entry] = [
     (512, 1, "app-icon-512x512@1x.png"), (512, 2, "app-icon-512x512@2x.png"), (512, 3, "app-icon-512x512@3x.png"),
 ]
 
-let accent = NSColor(deviceHue: 0.590, saturation: 0.933, brightness: 1.0, alpha: 1.0)
-let dark = NSColor(deviceHue: 0.590, saturation: 0.850, brightness: 0.86, alpha: 1.0)
-let baseSize: CGFloat = 1024
+let canvas: CGFloat = 1024
+let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
-func makeBaseImage() -> NSImage {
-    let img = NSImage(size: NSSize(width: baseSize, height: baseSize))
-    img.lockFocus()
-    defer { img.unlockFocus() }
+func rgb(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+    CGColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+            green: CGFloat((hex >> 8) & 0xFF) / 255,
+            blue: CGFloat(hex & 0xFF) / 255,
+            alpha: alpha)
+}
 
-    NSGraphicsContext.saveGraphicsState()
-    let radius = baseSize * 0.23
-    let rect = NSRect(origin: .zero, size: NSSize(width: baseSize, height: baseSize))
+func gradient(_ colors: [CGColor], _ locations: [CGFloat]) -> CGGradient {
+    CGGradient(colorsSpace: srgb, colors: colors as CFArray, locations: locations)!
+}
 
-    let bg = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-    if let gradient = NSGradient(colors: [accent, dark]) {
-        gradient.draw(in: bg, angle: 135)
-    } else {
-        accent.setFill()
-        bg.fill()
+// Palette sampled from Apple Mail's icon.
+let background = gradient([rgb(0x7AC0F4), rgb(0x3A6CF7)], [0, 1])
+let glyph = gradient([rgb(0xFFFFFF), rgb(0xFFFFFF), rgb(0xBCD7FF)], [0, 0.45, 1])
+let sweep = gradient([rgb(0xFFFFFF, 0), rgb(0xFFFFFF, 0.32)], [0, 1])
+let beam = rgb(0xFFD60A)
+
+/// Viewfinder brackets + envelope outline, as a centreline path.
+func glyphPath() -> CGPath {
+    let p = CGMutablePath()
+    let corners: [(CGPoint, CGPoint, CGPoint)] = [
+        (CGPoint(x: 222, y: 372), CGPoint(x: 222, y: 222), CGPoint(x: 372, y: 222)),
+        (CGPoint(x: 652, y: 222), CGPoint(x: 802, y: 222), CGPoint(x: 802, y: 372)),
+        (CGPoint(x: 802, y: 652), CGPoint(x: 802, y: 802), CGPoint(x: 652, y: 802)),
+        (CGPoint(x: 372, y: 802), CGPoint(x: 222, y: 802), CGPoint(x: 222, y: 652)),
+    ]
+    let r: CGFloat = 70
+    for (a, c, b) in corners {
+        func toward(_ q: CGPoint) -> CGPoint {
+            let dx = q.x - c.x, dy = q.y - c.y
+            let len = (dx * dx + dy * dy).squareRoot()
+            return CGPoint(x: c.x + dx / len * r, y: c.y + dy / len * r)
+        }
+        p.move(to: a)
+        p.addLine(to: toward(a))
+        p.addQuadCurve(to: toward(b), control: c)
+        p.addLine(to: b)
     }
-
-    drawGlyph(in: rect)
-    NSGraphicsContext.restoreGraphicsState()
-    return img
+    p.addRoundedRect(in: CGRect(x: 330, y: 390, width: 364, height: 244), cornerWidth: 39, cornerHeight: 39)
+    p.move(to: CGPoint(x: 355.5, y: 414.4))
+    p.addLine(to: CGPoint(x: 512, y: 531.5))
+    p.addLine(to: CGPoint(x: 668.5, y: 414.4))
+    return p
 }
 
-/// White envelope with a round notification badge in the upper-right flap corner.
-func drawGlyph(in rect: NSRect) {
-    let w = rect.width
-    // Envelope body: a rounded rectangle, slightly narrower than full width.
-    let bodyW = w * 0.62
-    let bodyH = w * 0.52
-    let bodyX = (w - bodyW) / 2
-    let bodyY = (rect.height - bodyH) / 2
-    let bodyRect = NSRect(x: bodyX, y: bodyY, width: bodyW, height: bodyH)
-
-    NSColor.white.setFill()
-    NSBezierPath(roundedRect: bodyRect, xRadius: 6, yRadius: 6).fill()
-
-    // Envelope flap: a triangle whose base is the top edge midpoint.
-    let flap = NSBezierPath()
-    flap.move(to: NSPoint(x: bodyRect.minX + 8, y: bodyRect.maxY - 4))
-    flap.curve(to: NSPoint(x: bodyRect.maxX - 8, y: bodyRect.maxY - 4),
-               controlPoint1: NSPoint(x: bodyRect.midX, y: bodyRect.maxY + bodyH * 0.18),
-               controlPoint2: NSPoint(x: bodyRect.midX, y: bodyRect.maxY + bodyH * 0.18))
-    flap.line(to: NSPoint(x: bodyRect.maxX - 8, y: bodyRect.maxY - 4))
-    flap.close()
-    NSColor.white.setFill()
-    flap.fill()
-
-    // Fold lines (subtle separator on flap).
-    let shadow = NSColor(white: 1, alpha: 0.18)
-    shadow.setStroke()
-    let sep = NSBezierPath()
-    sep.move(to: NSPoint(x: bodyRect.minX + 8, y: bodyRect.maxY - 4))
-    sep.line(to: NSPoint(x: bodyRect.maxX - 8, y: bodyRect.maxY - 4))
-    sep.lineWidth = 1
-    sep.stroke()
-
-    // Badge: a small pill/circle floating in the upper-right of the flap.
-    let badgeR = bodyW * 0.09
-    let badgeX = bodyRect.maxX - badgeR - 4
-    let badgeY = bodyRect.maxY - badgeR * 2
-    NSBezierPath(roundedRect: NSRect(x: badgeX, y: badgeY, width: badgeR * 2, height: badgeR * 2),
-                 xRadius: badgeR, yRadius: badgeR).fill()
+func vertical(_ g: CGGradient, _ y0: CGFloat, _ y1: CGFloat, in ctx: CGContext) {
+    ctx.drawLinearGradient(g, start: CGPoint(x: 0, y: y0), end: CGPoint(x: 0, y: y1),
+                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
 }
 
-func pngData(for image: NSImage, pixel: Int) -> Data? {
-    let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)?
-        .cropping(to: CGRect(x: 0, y: 0, width: pixel, height: pixel))
-    guard let cg else { return nil }
+/// Draws the full icon at `pixel` × `pixel`, scaling the 1024-unit design (never cropping).
+func render(pixel: Int) -> CGImage? {
+    guard let ctx = CGContext(data: nil, width: pixel, height: pixel, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    let s = CGFloat(pixel) / canvas
+    ctx.interpolationQuality = .high
+    // Flip to the SVG's y-down space, then scale 1024 units onto the slice.
+    ctx.translateBy(x: 0, y: CGFloat(pixel))
+    ctx.scaleBy(x: s, y: -s)
+
+    // Background tile on macOS's 824-unit icon grid, with the standard drop shadow.
+    let tile = CGPath(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
+                      cornerWidth: 185, cornerHeight: 185, transform: nil)
+    ctx.saveGState()
+    // Shadow offsets are in device space (y-up), unaffected by the flip above.
+    ctx.setShadow(offset: CGSize(width: 0, height: -10 * s), blur: 20 * s, color: rgb(0x000000, 0.3))
+    ctx.addPath(tile)
+    ctx.setFillColor(rgb(0x3A6CF7))
+    ctx.fillPath()
+    ctx.restoreGState()
+
+    ctx.saveGState()
+    ctx.addPath(tile)
+    ctx.clip()
+    vertical(background, 100, 924, in: ctx)
+    ctx.restoreGState()
+
+    // Soft sweep above the scan line: the area already "read".
+    ctx.saveGState()
+    ctx.clip(to: CGRect(x: 300, y: 380, width: 424, height: 160))
+    vertical(sweep, 380, 540, in: ctx)
+    ctx.restoreGState()
+
+    // Glyph strokes filled with the white → pale-blue gradient.
+    ctx.saveGState()
+    ctx.addPath(glyphPath().copy(strokingWithWidth: 46, lineCap: .round, lineJoin: .round, miterLimit: 10))
+    ctx.clip()
+    vertical(glyph, 260, 800, in: ctx)
+    ctx.restoreGState()
+
+    // Scan line.
+    ctx.setStrokeColor(beam)
+    ctx.setLineWidth(34)
+    ctx.setLineCap(.round)
+    ctx.move(to: CGPoint(x: 276, y: 540))
+    ctx.addLine(to: CGPoint(x: 748, y: 540))
+    ctx.strokePath()
+
+    return ctx.makeImage()
+}
+
+func pngData(pixel: Int) -> Data? {
+    guard let cg = render(pixel: pixel) else { return nil }
     return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
 }
-
-let base = makeBaseImage()
 
 struct ImageEntry: Codable {
     var idiom: String = "mac"
@@ -135,7 +169,7 @@ struct Manifest: Codable {
 var contents: [ImageEntry] = []
 for entry in entries {
     let pixel = entry.size * entry.scale
-    guard let data = pngData(for: base, pixel: pixel) else {
+    guard let data = pngData(pixel: pixel) else {
         print("⚠️ failed to render \(entry.filename)")
         continue
     }

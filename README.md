@@ -72,7 +72,7 @@ make run
 | `make release` | Optimized universal (arm64 + x86_64) build |
 | `make sign` | Code sign (ad-hoc or with `SIGNING_IDENTITY`) |
 | `make dmg` | Create a `.dmg` installer |
-| `make render-icon` | Regenerate app-icon slices from SF Symbol |
+| `make render-icon` | Regenerate app-icon slices (design master: `scripts/icon/postmark-icon.svg`) |
 | `make appcast` | Generate the Sparkle `appcast.xml` from GitHub releases |
 | `make clean` | Remove build artifacts |
 
