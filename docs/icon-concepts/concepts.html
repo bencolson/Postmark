@@ -32,17 +32,20 @@ h1{font-size:28px;margin:0 0 4px;letter-spacing:-.01em}
 </main>
 <script>
 const WAYS={
-  "System Blue":{a:"#4A9BFF",b:"#0A5FD9",g:"#fff",k:"#FFD60A"},
+  "Mail Blue":{a:"#7AC0F4",b:"#3A6CF7",g:"#fff",g2:"#BCD7FF",k:"#FFD60A"},
   "Graphite + Amber":{a:"#4A4D54",b:"#1B1C1F",g:"#F5F5F7",k:"#FFB020"},
   "Postal Red":{a:"#FF5A4E",b:"#C9221A",g:"#fff",k:"#FFE08A"},
   "Paper":{a:"#FBFAF7",b:"#E6E3DC",g:"#1F2329",k:"#E5484D"},
 };
-let way=(()=>{try{return localStorage.getItem("pm-way")}catch(e){}})()||"System Blue";
+let way=(()=>{try{return localStorage.getItem("pm-way")}catch(e){}})()||"Mail Blue";if(!WAYS[way])way="Mail Blue";
 
 // ---- primitives (1024 canvas, macOS 824 squircle grid) ----
 const SW=46;
-const bg=(c,id)=>`<defs><linearGradient id="g${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c.a}"/><stop offset="1" stop-color="${c.b}"/></linearGradient></defs>
-<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g${id})"/>`;
+const bg=(c,id)=>`<rect x="100" y="100" width="824" height="824" rx="185" fill="url(#g${id})"/>`;
+// Gradients use userSpaceOnUse so knockouts (cut) line up exactly with the background,
+// and so the glyph gradient also applies to purely horizontal strokes.
+const defs=(c,id)=>`<defs><linearGradient id="g${id}" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="924"><stop offset="0" stop-color="${c.a}"/><stop offset="1" stop-color="${c.b}"/></linearGradient>
+${c.g2?`<linearGradient id="gg${id}" gradientUnits="userSpaceOnUse" x1="0" y1="260" x2="0" y2="800"><stop offset="0" stop-color="${c.g}"/><stop offset=".45" stop-color="${c.g}"/><stop offset="1" stop-color="${c.g2}"/></linearGradient>`:""}</defs>`;
 const stroke=(col,w=SW)=>`fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"`;
 function brackets(x0,y0,x1,y1,L,r,col,w=SW){
   return `<path ${stroke(col,w)} d="
@@ -93,7 +96,9 @@ const C=[
   <path ${stroke(cut,30)} d="M660,350 H760"/>`;}},
 ];
 
-function svg(i,c,size,m,id){return `<svg viewBox="${m?"180 180 664 664":"0 0 1024 1024"}" width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">${m?"":bg(c,id)}${C[i].f(c,m)}</svg>`;}
+function svg(i,c,size,m,id){
+  const cc=m?c:{...c,g:c.g2?`url(#gg${id})`:c.g,b:`url(#g${id})`};
+  return `<svg viewBox="${m?"180 180 664 664":"0 0 1024 1024"}" width="${size}" height="${size}" xmlns="http://www.w3.org/2000/svg">${m?"":defs(c,id)+bg(c,id)}${C[i].f(cc,m)}</svg>`;}
 function render(){
   const c=WAYS[way];
   document.getElementById("ways").innerHTML=Object.keys(WAYS).map(k=>`<button aria-pressed="${k===way}" data-w="${k}">${k}</button>`).join("");
