@@ -30,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updateChecker = UpdateChecker()
     private var mailKitTrigger: TriageTrigger?
 
-    // MARK: - Icon state machine (envelope family)
+    // MARK: - Icon state machine (viewfinder-envelope family)
 
     private enum IconState {
         case disabled     // triage off
@@ -120,8 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusMenu.addItem(NSMenuItem(title: "Quit Postmark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "envelope", accessibilityDescription: "Postmark")
-            button.image?.isTemplate = true
+            button.image = MenuBarGlyph.image()
+            button.appearsDisabled = true
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.target = self
@@ -236,16 +236,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyIconState(_ state: IconState) {
         guard let button = statusItem.button else { return }
-        let symbol: String
         switch state {
-        case .disabled: symbol = "envelope"
-        case .idle:     symbol = "envelope.badge"
-        case .busy:     symbol = "hourglass"
-        case .digest:   symbol = "envelope.badge.fill"
-        case .error:    symbol = "exclamationmark.triangle.fill"
+        case .disabled, .idle, .digest:
+            button.image = MenuBarGlyph.image()
+        case .busy:
+            button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Postmark")
+        case .error:
+            button.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Postmark")
         }
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Postmark")
         button.image?.isTemplate = true
+        // Triage off: same glyph, dimmed (replaces the old envelope vs envelope.badge distinction).
+        button.appearsDisabled = state == .disabled
         switch state {
         case .busy:    button.contentTintColor = nil
         case .digest:  button.contentTintColor = .systemOrange

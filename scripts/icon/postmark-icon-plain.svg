@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Postmark app icon, no-scan-line variant (reference only). Geometry mirrors scripts/render-icon.swift; keep in sync. -->
+  <defs>
+    <linearGradient id="bg" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="924">
+      <stop offset="0" stop-color="#7AC0F4"/><stop offset="1" stop-color="#3A6CF7"/>
+    </linearGradient>
+    <linearGradient id="glyph" gradientUnits="userSpaceOnUse" x1="0" y1="260" x2="0" y2="800">
+      <stop offset="0" stop-color="#FFFFFF"/><stop offset=".45" stop-color="#FFFFFF"/><stop offset="1" stop-color="#BCD7FF"/>
+    </linearGradient>
+    <linearGradient id="scan" gradientUnits="userSpaceOnUse" x1="0" y1="380" x2="0" y2="540">
+      <stop offset="0" stop-color="#FFD60A" stop-opacity="0"/><stop offset="1" stop-color="#FFD60A" stop-opacity=".38"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#000" flood-opacity=".3"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)" filter="url(#shadow)"/>
+    <g fill="none" stroke="url(#glyph)" stroke-width="46" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M222,372 V292 Q222,222 292,222 H372
+             M652,222 H732 Q802,222 802,292 V372
+             M802,652 V732 Q802,802 732,802 H652
+             M372,802 H292 Q222,802 222,732 V652"/>
+    <rect x="330" y="390" width="364" height="244" rx="39"/>
+    <path d="M355.5,414.4 L512,531.5 L668.5,414.4"/>
+  </g>
+</svg>
