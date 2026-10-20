@@ -247,12 +247,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         button.image?.isTemplate = true
         // Triage off: same glyph, dimmed (replaces the old envelope vs envelope.badge distinction).
         button.appearsDisabled = state == .disabled
-        switch state {
-        case .busy:    button.contentTintColor = nil
-        case .digest:  button.contentTintColor = .systemOrange
-        case .error:   button.contentTintColor = .systemRed
-        default:       button.contentTintColor = nil
-        }
+        // No contentTintColor: the macOS 26 menu bar overrides coloured tints
+        // on template images inconsistently (rendered white or black instead of
+        // the colour). State is carried by the symbol alone.
+        button.contentTintColor = nil
     }
 
     // MARK: - Poll loop
