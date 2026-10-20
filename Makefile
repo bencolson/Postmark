@@ -39,7 +39,9 @@ render-icon:
 appcast:
 	@python3 scripts/generate-appcast.py
 
-# Development build (assumes icon rendered)
+# Development build (assumes icon rendered). Every build/install target ends by
+# re-running register-mailkit-appex.sh so only ONE PostmarkMail.appex stays
+# registered with PlugInKit (duplicates break Mail with "other version in use").
 build: render-icon
 	@mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
 	@mkdir -p "$(APP_BUNDLE)/Contents/Resources"
@@ -77,6 +79,7 @@ build: render-icon
 	@/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
 	@/usr/libexec/PlistBuddy -c "Add :NSPrincipalClass string NSApplication" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
 	@echo "\n✅ Built: $(APP_BUNDLE)"
+	@bash scripts/register-mailkit-appex.sh
 
 # Release build (optimized, universal: arm64 + x86_64)
 release: render-icon
@@ -120,6 +123,7 @@ release: render-icon
 	@/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
 	@/usr/libexec/PlistBuddy -c "Add :NSPrincipalClass string NSApplication" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
 	@echo "\n✅ Release built: $(APP_BUNDLE)"
+	@bash scripts/register-mailkit-appex.sh
 
 # One-time local config. Creates Makefile.local from the example (gitignored,
 # no secrets: notary credentials live in the keychain, not in files).
@@ -168,6 +172,7 @@ sign:
 	@codesign --force --options runtime --timestamp --sign "$(SIGNING_IDENTITY)" \
 		--entitlements Postmark/Entitlements/Postmark.entitlements "$(APP_BUNDLE)"
 	@codesign --verify --deep --strict "$(APP_BUNDLE)" && echo "✅ Signed + verified: $(APP_BUNDLE)"
+	@bash scripts/register-mailkit-appex.sh
 
 # Notarize (requires Apple Developer account + `make notary-login` once).
 notarize: sign
@@ -199,17 +204,20 @@ release-dmg: notarize
 
 # Build and run
 run: build
+	@bash scripts/register-mailkit-appex.sh "$(APP_BUNDLE)"
 	@open "$(APP_BUNDLE)"
 
 # Install to /Applications
 install: sign
 	@rm -rf "/Applications/$(APP_NAME).app"
 	@cp -R "$(APP_BUNDLE)" "/Applications/$(APP_NAME).app"
+	@RESTART_APPEX=1 bash scripts/register-mailkit-appex.sh
 	@echo "✅ Installed to /Applications/$(APP_NAME).app"
 
 # Uninstall from /Applications
 uninstall:
 	@rm -rf "/Applications/$(APP_NAME).app"
+	@bash scripts/register-mailkit-appex.sh
 	@echo "✅ Removed /Applications/$(APP_NAME).app"
 
 # Clean build artifacts
