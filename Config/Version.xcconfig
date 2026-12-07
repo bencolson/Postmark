@@ -1,4 +1,4 @@
 // Single source of truth for Postmark & PostmarkMail versions.
 // Bump via `make bump-patch`, `make bump-minor`, or `make bump-major`.
-MARKETING_VERSION = 0.2.0
-CURRENT_PROJECT_VERSION = 1
+MARKETING_VERSION = 0.3.0
+CURRENT_PROJECT_VERSION = 2
