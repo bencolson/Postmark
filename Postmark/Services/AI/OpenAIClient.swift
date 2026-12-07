@@ -1,8 +1,7 @@
 import Foundation
 
-/// OpenAI-compatible chat completions client. Covers LiteLLM (default), OpenAI,
-/// OpenRouter, TrustedTokens and Local AI (LM Studio/Ollama) — all speak the
-/// standard `/v1/chat/completions` SSE shape.
+/// OpenAI-compatible chat completions client. Covers OpenAI and OpenRouter —
+/// both speak the standard `/v1/chat/completions` SSE shape.
 final class OpenAIClient: AIClient {
     let provider: AIProvider
     private let baseURL: String

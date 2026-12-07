@@ -2,20 +2,21 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "comment": "Postmark rule file TEMPLATE. The real rule file lives at ~/Library/Application Support/Postmark/PostmarkRules.json (created on first launch by copying this template). Git only ships this .template — never the real file. The Silo inbound address placeholders below MUST be replaced (the app refuses to forward to a placeholder, see the runtime guard).",
   "version": 1,
+  "dryRun": false,
   "polling": {
     "intervalMinutes": 30,
     "daysWindow": 7,
     "enabled": false,
     "quietHours": {
+      "enabled": true,
       "start": "22:00",
       "end": "08:00"
     },
     "includeRead": true
   },
   "provider": {
-    "type": "litellm",
-    "baseURL": "http://127.0.0.1:4000/v1",
-    "model": "openrouter/laguna-s-2.1"
+    "type": "openrouter",
+    "model": "anthropic/claude-sonnet-4"
   },
   "classifier": {
     "prompt": "Categorize this email as ONE of these categories. Reply with ONLY the category word.\n\nCategories:\n- low-priority: newsletters, mailing lists, marketing, notifications, automated alerts, promotions, emails from large platforms (Google, LinkedIn, Meta, etc.)\n- lead: enquiries from potential clients specifically about photography services (headshots, portraits, photo shoots, photography availability/rates/booking). Do NOT use this for DIT, digital imaging technician, data wrangling, or any non-photography professional work.\n- receipt: purchase receipts and invoices for money spent (NOT invoices from me)\n- other: anything else including personal, business, important emails, and professional enquiries that are NOT photography (e.g. DIT work, digital imaging, data management on set)\n\nEmail subject: {{subject}}\nFrom: {{fromName}} <{{fromEmail}}>\nBody: {{body}}\n\nCategory:"

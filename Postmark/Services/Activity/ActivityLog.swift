@@ -62,6 +62,30 @@ final class ActivityLog: ObservableObject {
         loadTail()
     }
 
+    #if DEBUG
+    private init(previewEntries: [Entry]) {
+        self.fileURL = FileManager.default.temporaryDirectory.appendingPathComponent("postmark-preview.log")
+        self.linesAppended = previewEntries.count
+        self.entries = previewEntries
+    }
+
+    static func preview() -> ActivityLog {
+        let now = Date()
+        return ActivityLog(previewEntries: [
+            Entry(timestamp: now.addingTimeInterval(-310), kind: .app, level: .info, message: "Postmark launched", messageID: nil),
+            Entry(timestamp: now.addingTimeInterval(-240), kind: .app, level: .info, message: "Run started — scheduled, live mode, provider openrouter/anthropic/claude-sonnet-4", messageID: nil),
+            Entry(timestamp: now.addingTimeInterval(-238), kind: .poll, level: .info, message: "Seen: \"Call Sheet — Shoot Day 2 (Tomorrow)\" from Production <prod@studio.co>", messageID: "<cs-102@studio.co>"),
+            Entry(timestamp: now.addingTimeInterval(-235), kind: .classify, level: .info, message: "Classified: Other (other)", messageID: "<cs-102@studio.co>"),
+            Entry(timestamp: now.addingTimeInterval(-232), kind: .silo, level: .info, message: "Forwarded Call Sheets + message-body.pdf to Silo", messageID: "<cs-102@studio.co>"),
+            Entry(timestamp: now.addingTimeInterval(-230), kind: .poll, level: .info, message: "Seen: \"Your AWS Invoice #88412\" from Amazon Web Services <billing@aws.amazon.com>", messageID: "<aws-88412@aws.amazon.com>"),
+            Entry(timestamp: now.addingTimeInterval(-228), kind: .classify, level: .info, message: "Classified: Receipts (receipt)", messageID: "<aws-88412@aws.amazon.com>"),
+            Entry(timestamp: now.addingTimeInterval(-226), kind: .action, level: .info, message: "Moved to \"Receipts & Bookkeeping\" · Marked read", messageID: "<aws-88412@aws.amazon.com>"),
+            Entry(timestamp: now.addingTimeInterval(-120), kind: .error, level: .error, message: "Attachment pass failed: rate limited (HTTP 429)", messageID: "<err-09@example.com>"),
+            Entry(timestamp: now.addingTimeInterval(-118), kind: .app, level: .info, message: "Run finished — 2 processed, 14 skipped (cooldown)", messageID: nil),
+        ])
+    }
+    #endif
+
     // MARK: - Record
 
     func record(_ message: String, kind: Kind, level: Level = .info, messageID: String? = nil) {

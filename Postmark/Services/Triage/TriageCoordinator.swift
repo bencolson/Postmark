@@ -16,9 +16,10 @@ final class TriageCoordinator {
 
     private var isRunning = false
 
-    /// `scheduled` distinguishes the 15-min timer (gated by polling.enabled) from
-    /// a manual "Triage Now" (always runs; if triage is disabled it runs in
-    /// shadow mode — classify + log only, no Mail actions).
+    /// `scheduled` distinguishes the background poll timer from a manual
+    /// "Triage Now". When `rules.isDryRun` is true, triage classifies and logs
+    /// what would happen without applying Mail actions, forwarding to Silo,
+    /// or ticking message cooldown.
     func run(scheduled: Bool) async {
         guard !isRunning else { return }
         isRunning = true
@@ -33,12 +34,10 @@ final class TriageCoordinator {
         }
         Notifier.shared.setQuietHours(rules.polling.quietHours)
 
-        // Scheduled runs always execute: live when triage is enabled, shadow
-        // (classify + log, no Mail actions) when it is not. This keeps the
-        // shadow-mode parity loop observable on a schedule.
-        let actingEnabled = rules.polling.enabled
+        let dryRun = rules.isDryRun
+        let actingEnabled = !dryRun
         ActivityLog.shared.record(
-            "Run started — \(scheduled ? "scheduled" : "manual"), \(actingEnabled ? "live" : "shadow") mode, provider \(rules.provider.type)/\(rules.provider.model)",
+            "Run started — \(scheduled ? "scheduled" : "manual"), \(dryRun ? "dry-run" : "live") mode, provider \(rules.provider.provider.rawValue)/\(rules.provider.model)",
             kind: .app
         )
 
@@ -53,7 +52,12 @@ final class TriageCoordinator {
             return
         }
 
-        let messageClassifier = MessageClassifier(client: client, prompt: rules.classifier.prompt, poller: poller)
+        let messageClassifier = MessageClassifier(
+            client: client,
+            prompt: rules.classifier.prompt,
+            poller: poller,
+            ruleIDs: rules.rules.map(\.id)
+        )
         let attachmentClassifier = AttachmentClassifier(client: client, prompt: rules.attachment.prompt)
 
         let messages: [MailMessage]
@@ -163,12 +167,12 @@ final class TriageCoordinator {
                         forwardedCount += outcome.forwarded.count
                         outcome.errors.forEach { resultErrors.append($0) }
                     } else {
-                        // Shadow mode: log which attachments *would* have gone.
+                        // Dry-run: log which attachments *would* have gone.
                         forwarded = classified
                             .filter { rules.attachment.forward.onlyTypes.contains($0.category) }
                             .map(\.category)
                         ActivityLog.shared.record(
-                            "Shadow: would forward \(forwarded.isEmpty ? "nothing" : forwarded.joined(separator: ", ")) to Silo",
+                            "Dry-run: would forward \(forwarded.isEmpty ? "nothing" : forwarded.joined(separator: ", ")) to Silo",
                             kind: .silo,
                             messageID: message.id
                         )
@@ -210,7 +214,7 @@ final class TriageCoordinator {
                         } else {
                             ActivityLog.shared.record(
                                 eligible
-                                    ? "Body-doc shadow: would forward message body as \(verdict.category)\(dateNote) to Silo — keywords: \(hits.joined(separator: ", "))"
+                                    ? "Body-doc dry-run: would forward message body as \(verdict.category)\(dateNote) to Silo — keywords: \(hits.joined(separator: ", "))"
                                     : "Body-doc: body classified \(verdict.category), not forwarded — keywords: \(hits.joined(separator: ", "))",
                                 kind: .silo,
                                 messageID: message.id
@@ -230,7 +234,7 @@ final class TriageCoordinator {
                 }
             }
 
-            // 3. Category route — only in live mode.
+            // 3. Category route — only in live mode; in dry-run log intended actions.
             if actingEnabled {
                 let executor = CategoryExecutor(client: client, draftPrompt: actionRule.action.draftPrompt, forwarder: forwarder)
                 let outcome = await executor.execute(
@@ -244,10 +248,25 @@ final class TriageCoordinator {
                     kind: .action,
                     messageID: message.id
                 )
-            } else if let forwardTo = actionRule.action.forwardTo?.trimmingCharacters(in: .whitespacesAndNewlines), !forwardTo.isEmpty {
+            } else {
+                var planned: [String] = []
+                if let move = actionRule.action.move, !move.isEmpty {
+                    planned.append("move to \"\(move)\"")
+                } else {
+                    planned.append("leave in inbox")
+                }
+                if actionRule.action.markRead == true {
+                    planned.append("mark read")
+                }
+                if actionRule.action.draftReply == true {
+                    planned.append("draft reply")
+                }
+                if let forwardTo = actionRule.action.forwardTo?.trimmingCharacters(in: .whitespacesAndNewlines), !forwardTo.isEmpty {
+                    planned.append("forward to \(forwardTo)")
+                }
                 ActivityLog.shared.record(
-                    "Shadow: would forward message + \(message.attachments.count) attachment(s) to \(forwardTo)",
-                    kind: .silo,
+                    "Dry-run: would \(planned.joined(separator: ", "))",
+                    kind: .action,
                     messageID: message.id
                 )
             }
@@ -261,13 +280,15 @@ final class TriageCoordinator {
                 category: actionRule.id,
                 forwarded: forwarded,
                 errors: resultErrors,
-                tookAction: true
+                tookAction: actingEnabled
             )
             results.append(result)
 
-            // Cooldown ticks after a successful classification — a provider flake
-            // during classification leaves the message un-cooldowned to retry.
-            stores.recordProcessed(result: result)
+            // Cooldown only ticks in live mode so dry-run can be re-run against
+            // the same messages while iterating on rules.
+            if actingEnabled {
+                stores.recordProcessed(result: result)
+            }
         }
 
         if skipped > 0 {
@@ -289,9 +310,8 @@ final class TriageCoordinator {
             errors: errors,
             results: results
         )
-        // Only notify for live runs and manual Triage Now. A scheduled shadow
-        // poll (e.g. every minute during parity validation) must stay quiet —
-        // the activity window is its record, not notifications.
+        // Only notify for live runs and manual Triage Now. Scheduled dry-run
+        // polls stay quiet — the activity window is their record.
         if actingEnabled || !scheduled {
             Notifier.shared.postDigest(run)
         }

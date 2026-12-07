@@ -5,16 +5,69 @@ import SwiftUI
 @MainActor
 final class SettingsStore: ObservableObject {
     private let keychain = KeychainService()
+    private let isPreview: Bool
+    private var previewKeys: [AIProvider: String] = [:]
+    private var previewSiloAddress: String?
 
-    @AppStorage("litellmBaseURL") var litellmBaseURL: String = "http://127.0.0.1:4000/v1"
-    @AppStorage("litellmModel") var litellmModel: String = "openrouter/laguna-s-2.1"
-    @AppStorage("quietHoursEnabled") var quietHoursEnabled: Bool = false
+    @AppStorage("openActivityOnLaunch") var openActivityOnLaunch: Bool = false
 
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
+    @Published private(set) var triageEnabled: Bool = false
+    @Published private(set) var isDryRun: Bool = false
+
+    static let triageSettingDidChange = Notification.Name("postmark.triageSettingDidChange")
+
+    init() {
+        self.isPreview = ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+        refreshFromRules()
+    }
+
+    #if DEBUG
+    private init(
+        previewTriageEnabled: Bool,
+        previewDryRun: Bool,
+        apiKeys: [AIProvider: String],
+        siloAddress: String?
+    ) {
+        self.isPreview = true
+        self.previewKeys = apiKeys
+        self.previewSiloAddress = siloAddress
+        self.launchAtLogin = true
+        self.triageEnabled = previewTriageEnabled
+        self.isDryRun = previewDryRun
+        RulesStore.shared.usePreviewRules(
+            RulesStore.sampleRules(dryRun: previewDryRun, enabled: previewTriageEnabled)
+        )
+    }
+
+    static func preview(
+        triageEnabled: Bool = true,
+        isDryRun: Bool = false,
+        apiKeys: [AIProvider: String] = [.openrouter: "sk-or-preview-key"],
+        siloAddress: String? = "crew@mail.silo.day"
+    ) -> SettingsStore {
+        SettingsStore(
+            previewTriageEnabled: triageEnabled,
+            previewDryRun: isDryRun,
+            apiKeys: apiKeys,
+            siloAddress: siloAddress
+        )
+    }
+    #endif
+
+    func refreshFromRules() {
+        let rules = RulesStore.shared.load()
+        triageEnabled = rules?.polling.enabled ?? false
+        isDryRun = rules?.isDryRun ?? false
+    }
 
     // MARK: - Launch at login
 
     func setLaunchAtLogin(_ enabled: Bool) {
+        if isPreview {
+            launchAtLogin = enabled
+            return
+        }
         do {
             if enabled {
                 try SMAppService.mainApp.register()
@@ -30,62 +83,90 @@ final class SettingsStore: ObservableObject {
     // MARK: - Provider keys (Keychain)
 
     func setAPIKey(_ key: String, for provider: AIProvider) throws {
-        try keychain.setKey(key, for: provider)
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isPreview {
+            if trimmed.isEmpty {
+                previewKeys.removeValue(forKey: provider)
+            } else {
+                previewKeys[provider] = trimmed
+            }
+            objectWillChange.send()
+            return
+        }
+        if trimmed.isEmpty {
+            keychain.deleteKey(for: provider)
+        } else {
+            try keychain.setKey(trimmed, for: provider)
+        }
+        objectWillChange.send()
     }
 
     func getAPIKey(for provider: AIProvider) -> String? {
-        keychain.getKey(for: provider)
+        if isPreview { return previewKeys[provider] }
+        return keychain.getKey(for: provider)
     }
 
     func deleteAPIKey(for provider: AIProvider) {
+        if isPreview {
+            previewKeys.removeValue(forKey: provider)
+            objectWillChange.send()
+            return
+        }
         keychain.deleteKey(for: provider)
-    }
-
-    /// Convenience for the LiteLLM master key: users may supply it, or leave it
-    /// empty if the local proxy doesn't require one.
-    func setLitellmKey(_ key: String) throws {
-        try keychain.setKey(key, for: .litellm)
-    }
-
-    func litellmKey() -> String? {
-        keychain.getKey(for: .litellm)
+        objectWillChange.send()
     }
 
     // MARK: - Silo inbound address (Keychain)
 
     func setSiloAddress(_ address: String) throws {
+        if isPreview {
+            previewSiloAddress = address
+            return
+        }
         try keychain.setKey(address, label: KeychainService.siloInboundLabel)
     }
 
     func siloAddress() -> String? {
-        keychain.getKey(label: KeychainService.siloInboundLabel)
+        if isPreview { return previewSiloAddress }
+        return keychain.getKey(label: KeychainService.siloInboundLabel)
     }
 
     func deleteSiloAddress() {
+        if isPreview {
+            previewSiloAddress = nil
+            return
+        }
         keychain.deleteKey(label: KeychainService.siloInboundLabel)
     }
 
-    static let triageSettingDidChange = Notification.Name("postmark.triageSettingDidChange")
-
     // MARK: - Rules file shortcuts
 
-    /// Persist the current provider/model/baseURL into the rules file so the
-    /// daemon classifier uses it on the next run.
-    func writeRulesProvider() throws {
+    func setProvider(_ provider: AIProvider, model: String) throws {
         guard var rules = RulesStore.shared.load() else { return }
-        rules.provider = ProviderSpec(type: "litellm", model: litellmModel, baseURL: litellmBaseURL)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        rules.provider = ProviderSpec(
+            type: provider.rawValue,
+            model: trimmedModel.isEmpty ? provider.defaultModel : trimmedModel,
+            baseURL: nil
+        )
         try RulesStore.shared.save(rules: rules)
-    }
-
-    var triageEnabled: Bool {
-        RulesStore.shared.load()?.polling.enabled ?? false
+        NotificationCenter.default.post(name: Self.triageSettingDidChange, object: nil)
     }
 
     func setTriageEnabled(_ enabled: Bool) throws {
         guard var rules = RulesStore.shared.load() else { return }
         rules.polling.enabled = enabled
         try RulesStore.shared.save(rules: rules)
+        triageEnabled = enabled
         NotificationCenter.default.post(name: Self.triageSettingDidChange, object: enabled)
+    }
+
+    func setDryRun(_ enabled: Bool) throws {
+        guard var rules = RulesStore.shared.load() else { return }
+        rules.dryRun = enabled
+        try RulesStore.shared.save(rules: rules)
+        isDryRun = enabled
+        NotificationCenter.default.post(name: Self.triageSettingDidChange, object: nil)
     }
 
     var pollingIntervalMinutes: Int {

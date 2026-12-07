@@ -1,68 +1,43 @@
 import Foundation
 
-/// The provider/model/base-URL configuration the classifier actually uses, read
-/// from `PostmarkRules.json`'s `provider` block. Version-controllable and editable
-/// from Settings → Providers.
+/// The provider and model configuration the classifier uses, read from
+/// `PostmarkRules.json`'s `provider` block and editable in Settings → Providers.
 struct ProviderSpec: Codable, Equatable {
     var type: String   // AIProvider.rawValue
-    var model: String  // routing string (model id, or LiteLLM route like "openrouter/x")
+    var model: String
     var baseURL: String?
 
-    var provider: AIProvider { AIProvider(rawValue: type) ?? .openai }
+    var provider: AIProvider {
+        AIProvider(rawValue: type) ?? .openrouter
+    }
 
-    /// Fixed public base URLs for the first-class providers.
+    /// Canonical API base URL for OpenAI-compatible providers.
     var resolvedBaseURL: String {
-        guard let b = baseURL, !baseURL!.isEmpty else {
-            switch provider {
-            case .openai:        return "https://api.openai.com/v1"
-            case .openrouter:    return "https://openrouter.ai/api/v1"
-            case .trustedtokens: return "https://api.trustedtokens.eu/v1"
-            case .local:         return "http://127.0.0.1:1234/v1"
-            default:             return ""
-            }
+        switch provider {
+        case .openai:     return "https://api.openai.com/v1"
+        case .openrouter: return "https://openrouter.ai/api/v1"
+        case .anthropic:  return "https://api.anthropic.com/v1"
         }
-        return b
     }
 }
 
 @MainActor
 enum AIClientFactory {
     static func client(for spec: ProviderSpec, keychain: KeychainService) throws -> AIClient {
+        let model = spec.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedModel = model.isEmpty ? spec.provider.defaultModel : model
+
         switch spec.provider {
-        case .litellm:
-            let key = (try? keychain.getKey(for: .litellm)) ?? ""
-            if key.isEmpty {
-                ActivityLog.shared.record(
-                    "LiteLLM key not stored — requests will be unauthenticated. Set it in Settings → Providers → LiteLLM key → Save.",
-                    kind: .error,
-                    level: .error
-                )
-                // Fail the run fast with a clear reason instead of the proxy's
-                // opaque 'No connected db' 400 (empty key → anonymous → DB lookup).
-                throw AIClientError.missingAPIKey("LiteLLM")
-            }
-            return OpenAIClient(baseURL: spec.resolvedBaseURL.isEmpty ? "http://127.0.0.1:4000/v1" : spec.resolvedBaseURL,
-                                apiKey: key, model: spec.model, provider: .litellm)
-        case .openai:
-            return try selfClient(spec, provider: .openai, keychain: keychain)
         case .openrouter:
-            return try selfClient(spec, provider: .openrouter, keychain: keychain)
-        case .trustedtokens:
-            return try selfClient(spec, provider: .trustedtokens, keychain: keychain)
-        case .local:
-            return try selfClient(spec, provider: .local, keychain: keychain)
-        case .gemini:
-            let key = try requiredKey(for: .gemini, keychain: keychain)
-            return GeminiClient(apiKey: key, model: spec.model)
+            let key = try requiredKey(for: .openrouter, keychain: keychain)
+            return OpenAIClient(baseURL: spec.resolvedBaseURL, apiKey: key, model: resolvedModel, provider: .openrouter)
+        case .openai:
+            let key = try requiredKey(for: .openai, keychain: keychain)
+            return OpenAIClient(baseURL: spec.resolvedBaseURL, apiKey: key, model: resolvedModel, provider: .openai)
         case .anthropic:
             let key = try requiredKey(for: .anthropic, keychain: keychain)
-            return AnthropicClient(apiKey: key, model: spec.model)
+            return AnthropicClient(apiKey: key, model: resolvedModel)
         }
-    }
-
-    private static func selfClient(_ spec: ProviderSpec, provider: AIProvider, keychain: KeychainService) throws -> OpenAIClient {
-        let key = try requiredKey(for: provider, keychain: keychain)
-        return OpenAIClient(baseURL: spec.resolvedBaseURL, apiKey: key, model: spec.model, provider: provider)
     }
 
     private static func requiredKey(for provider: AIProvider, keychain: KeychainService) throws -> String {

@@ -1,22 +1,24 @@
 import Foundation
 
-/// Mirrors n8n's message categorizer: runs the `classifier.prompt` (the verbatim
-/// n8n `email-categorisation` prompt) against the message and returns the
-/// matched rule id, or nil to fall through to the fallback rule.
+/// Runs `classifier.prompt` against a message and returns the matched rule id,
+/// or `"other"` when nothing matches.
 final class MessageClassifier {
-    /// n8n's Parse Category iterates categories in this exact order, using
-    /// substring matching (`includes`). Replicate it so shadow-mode parity
-    /// holds: a response containing "low-priority" is decided before "lead", etc.
-    private static let matchOrder = ["low-priority", "lead", "receipt", "other"]
-
     private let client: AIClient
     private let prompt: String
     private let poller: MailPoller
+    private let matchOrder: [String]
 
-    init(client: AIClient, prompt: String, poller: MailPoller) {
+    init(client: AIClient, prompt: String, poller: MailPoller, ruleIDs: [String] = ["low-priority", "lead", "receipt", "other"]) {
         self.client = client
         self.prompt = prompt
         self.poller = poller
+        // Keep `"other"` last so more specific category names match first;
+        // preserve `low-priority` before `lead`/`receipt` when present.
+        let nonOther = ruleIDs.filter { $0.lowercased() != "other" }
+        let preferred = ["low-priority", "lead", "receipt"].filter { nonOther.contains($0) }
+        let remaining = nonOther.filter { !preferred.contains($0) }
+        let hasOther = ruleIDs.contains { $0.lowercased() == "other" }
+        self.matchOrder = preferred + remaining + (hasOther ? ["other"] : [])
     }
 
     func classify(message: inout MailMessage) async throws -> String {
@@ -30,9 +32,11 @@ final class MessageClassifier {
             .replacingOccurrences(of: "{{fromEmail}}", with: message.fromEmail)
             .replacingOccurrences(of: "{{body}}", with: bodyExcerpt)
 
-        let raw = try await client.complete(systemPrompt: "", userMessage: userMessage).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let raw = try await client.complete(systemPrompt: "", userMessage: userMessage)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
 
-        for cat in Self.matchOrder where raw.contains(cat) {
+        for cat in matchOrder where raw.contains(cat.lowercased()) {
             return cat
         }
         return "other"

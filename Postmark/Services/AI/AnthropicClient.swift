@@ -22,22 +22,19 @@ final class AnthropicClient: AIClient {
                     request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
                     request.setValue("application/json", forHTTPHeaderField: "content-type")
 
-                    var messages: [[String: Any]] = [
+                    let messages: [[String: Any]] = [
                         ["role": "user", "content": [["type": "text", "text": userMessage]]]
                     ]
-                    var system: Any = []
-                    if !systemPrompt.isEmpty {
-                        system = [["role": "system", "content": systemPrompt]]
-                        messages = [["role": "system", "content": systemPrompt]] + messages
-                    }
 
-                    let body: [String: Any] = [
+                    var body: [String: Any] = [
                         "model": model,
                         "max_tokens": 4096,
                         "stream": true,
                         "messages": messages,
-                        "system": system,
                     ]
+                    if !systemPrompt.isEmpty {
+                        body["system"] = systemPrompt
+                    }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)

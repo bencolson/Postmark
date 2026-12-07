@@ -1,6 +1,6 @@
 import Foundation
 
-struct PostmarkRules: Codable {
+struct PostmarkRules: Codable, Equatable {
     var version: Int
     var polling: PollingConfig
     var provider: ProviderSpec
@@ -8,9 +8,16 @@ struct PostmarkRules: Codable {
     var rules: [Rule]
     var fallback: FallbackConfig
     var attachment: AttachmentConfig
+
+    /// When true, triage classifies and logs without applying Mail actions,
+    /// forwarding to Silo, or ticking message cooldown. Optional so pre-existing
+    /// rule files without the key still decode (defaulting to false).
+    var dryRun: Bool? = nil
+
+    var isDryRun: Bool { dryRun ?? false }
 }
 
-struct PollingConfig: Codable {
+struct PollingConfig: Codable, Equatable {
     var intervalMinutes: Int
     var daysWindow: Int
     var enabled: Bool
@@ -24,22 +31,26 @@ struct PollingConfig: Codable {
     var includeReadOrDefault: Bool { includeRead ?? false }
 }
 
-struct QuietHours: Codable {
+struct QuietHours: Codable, Equatable {
     var start: String   // "HH:mm"
     var end: String
+    /// Optional so pre-existing rule files with `{start, end}` decode as enabled.
+    var enabled: Bool? = nil
+
+    var isEnabled: Bool { enabled ?? true }
 }
 
-struct ClassifierConfig: Codable {
+struct ClassifierConfig: Codable, Equatable {
     var prompt: String
 }
 
-struct Rule: Codable, Identifiable {
-    var id: String      // matches n8n categories: lead / receipt / low-priority / other
+struct Rule: Codable, Identifiable, Equatable {
+    var id: String
     var label: String
     var action: Action
 }
 
-struct Action: Codable {
+struct Action: Codable, Equatable {
     var markRead: Bool?
     var move: String?
     var leave: Bool?
@@ -52,11 +63,11 @@ struct Action: Codable {
     var forwardTo: String? = nil
 }
 
-struct FallbackConfig: Codable {
+struct FallbackConfig: Codable, Equatable {
     var action: Action
 }
 
-struct AttachmentConfig: Codable {
+struct AttachmentConfig: Codable, Equatable {
     var prompt: String
     var forward: ForwardConfig
 

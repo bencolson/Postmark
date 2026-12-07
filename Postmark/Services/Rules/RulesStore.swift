@@ -8,6 +8,84 @@ final class RulesStore {
     private init() {}
 
     private let keychain = KeychainService()
+    private static var isRunningForPreviews: Bool {
+        ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
+    }
+
+    #if DEBUG
+    private var previewRules: PostmarkRules?
+
+    func usePreviewRules(_ rules: PostmarkRules) {
+        previewRules = rules
+    }
+
+    static func sampleRules(dryRun: Bool = false, enabled: Bool = true) -> PostmarkRules {
+        PostmarkRules(
+            version: 1,
+            polling: PollingConfig(
+                intervalMinutes: 15,
+                daysWindow: 7,
+                enabled: enabled,
+                quietHours: QuietHours(start: "22:00", end: "08:00", enabled: true),
+                includeRead: true
+            ),
+            provider: ProviderSpec(
+                type: AIProvider.openrouter.rawValue,
+                model: AIProvider.openrouter.defaultModel,
+                baseURL: nil
+            ),
+            classifier: ClassifierConfig(
+                prompt: "Categorize this email as ONE of: lead, receipt, low-priority, other.\n\nEmail subject: {{subject}}\nFrom: {{fromName}} <{{fromEmail}}>\nBody: {{body}}\n\nCategory:"
+            ),
+            rules: [
+                Rule(
+                    id: "lead",
+                    label: "Leads",
+                    action: Action(
+                        markRead: true,
+                        move: nil,
+                        leave: true,
+                        draftReply: true,
+                        draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}\n\n{{body}}"
+                    )
+                ),
+                Rule(
+                    id: "receipt",
+                    label: "Receipts",
+                    action: Action(
+                        markRead: true,
+                        move: "Receipts & Bookkeeping",
+                        leave: false,
+                        draftReply: false,
+                        draftPrompt: nil,
+                        forwardTo: "receipts@example.com"
+                    )
+                ),
+                Rule(
+                    id: "low-priority",
+                    label: "Low Priority",
+                    action: Action(markRead: false, move: "Low Priority", leave: false, draftReply: false, draftPrompt: nil)
+                ),
+                Rule(
+                    id: "other",
+                    label: "Other",
+                    action: Action(markRead: false, move: nil, leave: true, draftReply: false, draftPrompt: nil)
+                ),
+            ],
+            fallback: FallbackConfig(action: Action(markRead: false, move: nil, leave: true, draftReply: false, draftPrompt: nil)),
+            attachment: AttachmentConfig(
+                prompt: "Classify each attached file into one of: Call Sheets, Movement Orders, Risk Assessments, Storyboards, Treatments, Specs, Other, skip. Reply as a JSON array of {filename, category, date}.",
+                forward: ForwardConfig(
+                    to: "crew@mail.silo.day",
+                    onlyTypes: ["Call Sheets", "Movement Orders", "Risk Assessments", "Storyboards", "Treatments", "Specs"],
+                    includeBodyPDF: true
+                ),
+                bodyDocs: .default
+            ),
+            dryRun: dryRun
+        )
+    }
+    #endif
     private let fileURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Postmark", isDirectory: true)
@@ -34,9 +112,9 @@ final class RulesStore {
                 includeRead: true
             ),
             provider: ProviderSpec(
-                type: "litellm",
-                model: "openrouter/laguna-s-2.1",
-                baseURL: "http://127.0.0.1:4000/v1"
+                type: AIProvider.openrouter.rawValue,
+                model: AIProvider.openrouter.defaultModel,
+                baseURL: nil
             ),
             classifier: ClassifierConfig(
                 prompt: "You are a mail triage assistant. Classify the email into exactly one category: lead, receipt, low-priority, other. Reply with only the category word."
@@ -55,7 +133,8 @@ final class RulesStore {
                     onlyTypes: ["Call Sheets", "Movement Orders", "Risk Assessments", "Storyboards", "Treatments", "Specs"],
                     includeBodyPDF: true
                 )
-            )
+            ),
+            dryRun: false
         )
         guard let data = try? JSONEncoder().encode(rules) else { return nil }
         return String(data: data, encoding: .utf8)
@@ -73,6 +152,14 @@ final class RulesStore {
     }
 
     func load() -> PostmarkRules? {
+        #if DEBUG
+        if Self.isRunningForPreviews || previewRules != nil {
+            if previewRules == nil {
+                previewRules = Self.sampleRules()
+            }
+            return previewRules
+        }
+        #endif
         let url = resolvedURL()
         guard let data = try? Data(contentsOf: url) else {
             ActivityLog.shared.record("Rules file unreadable — run aborted", kind: .error, level: .error)
@@ -136,7 +223,15 @@ final class RulesStore {
     // MARK: - Mutation
 
     func save(rules: PostmarkRules) throws {
-        let data = try JSONEncoder().encode(rules)
+        #if DEBUG
+        if Self.isRunningForPreviews || previewRules != nil {
+            previewRules = rules
+            return
+        }
+        #endif
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(rules)
         try data.write(to: fileURL, options: .atomic)
     }
 

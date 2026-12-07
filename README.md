@@ -1,61 +1,77 @@
 <p align="center">
-  <img src="Postmark/Resources/Assets.xcassets/AppIcon.appiconset/app-icon-512x512@1x.png" width="128" height="128" alt="Postmark logo">
+  <img src="Postmark/Resources/Assets.xcassets/AppIcon.appiconset/app-icon-512x512@1x.png" width="128" height="128" alt="Postmark icon">
 </p>
 
 <h1 align="center">Postmark</h1>
 
 <p align="center">
-  A native macOS menu-bar app that triages your Apple Mail inbox with an LLM and
-  forwards production call sheets straight into Silo. Postmark replaces the n8n
-  Email Triage pipeline with a quiet background daemon that reads unread Mail,
-  classifies each message, applies per-category routing, and runs a parallel
-  attachment pass that forwards call sheets to your Silo inbound address.
+  <strong>Quiet AI inbox triage for Apple Mail, with built-in production paperwork forwarding to <a href="https://silo.day">Silo</a>.</strong>
 </p>
 
 <p align="center">
-  <a href="#installation">Installation</a> &middot;
-  <a href="#configuration">Configuration</a> &middot;
-  <a href="#usage">Usage</a> &middot;
+  <a href="https://github.com/bencolson/Postmark/releases/latest">Download</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#works-with-silo">Silo Integration</a> &middot;
+  <a href="#getting-started">Getting Started</a> &middot;
+  <a href="#privacy">Privacy</a> &middot;
   <a href="#building-from-source">Build from Source</a> &middot;
-  <a href="#cutover--shadow-mode">Cutover</a>
+  <a href="#credits--license">Credits</a>
 </p>
 
 ---
 
-## How it works
+Postmark lives quietly in your macOS menu bar and keeps your Apple Mail inbox organized using your own AI API key (**OpenRouter**, **OpenAI**, or **Anthropic**). When new mail arrives, Postmark classifies each message against your rules, moves or marks it read, optionally drafts a reply in Mail's Drafts folder, and forwards film/TV production paperwork straight into **[Silo](https://silo.day)**.
 
-```
-MailPoller (15 min) → RuleEngine (Message-ID cooldown)
-                        ├─ MessageClassifier  → category  → CategoryExecutor   (move / mark read / draft reply)
-                        └─ AttachmentClassifier → doc type → SiloForwarder      (Mail forward → <Silo inbound addr>)
-```
+## Features
 
-- **Background daemon**: silent 15-minute auto-triage from the menu bar. No per-message approval; a per-run digest notification summarises what happened.
-- **Two classifiers**, mirroring the old n8n pipeline: a *message* classifier (→ `lead`/`receipt`/`low-priority`/`other`) and an *attachment* classifier (→ `Call Sheets`/`Movement Orders`/`Risk Assessments`/`Storyboards`/`Treatments`/`Specs`/`Other`/`skip`). The attachment pass runs on every message that has attachments, regardless of category — that parallel structure is what makes a shadow-mode diff against n8n meaningful.
-- **Inline call sheets**: a message whose *body* is the document (an HTML call sheet with no attachment) gets a separate body pass. A keyword pre-filter (`attachment.bodyDocs.keywords`, ≥ `minKeywordHits` distinct matches) gates one extra attachment-classifier call that judges the body as `message-body.pdf`; an eligible verdict forwards the rendered body PDF to Silo. `attachment.bodyDocs.mode` is `shadow` by default (logs `Body-doc shadow: would forward …`, sends nothing); set it to `live` once the log looks right, or `off`.
-- **Dev/prod env split**: forwarding targets the **dev** Silo inbound address in debug builds and the **prod** address only in release builds, gated by a runtime check that refuses to send to a placeholder address.
-- **No secrets in the bundle**: provider keys live in Keychain; the Silo inbound address and rule prompts live in `~/Library/Application Support/Postmark/PostmarkRules.json` (user copy), seeded from a committed `PostmarkRules.json.template`.
+- **Bring your own AI provider** — Use **OpenRouter**, **OpenAI**, or **Anthropic** with any model you prefer.
+- **Fast + reliable triage** — Reacts to incoming mail via a lightweight Apple Mail extension, backed by a configurable scheduled poll so nothing gets missed.
+- **Customizable categories & rules** — Define categories, edit classification prompts, and choose per-category actions: leave in Inbox or move to a mailbox, mark as read, draft a reply (never auto-sent), or forward to an address.
+- **Safe Dry-Run mode** — Test new rules or prompt tweaks under **Settings → Rules** without moving mail, forwarding documents, or marking messages as processed.
+- **Built-in [Silo](https://silo.day) forwarding** — Automatically spots production documents in attachments (and optionally inline HTML call sheets) and forwards them straight to your Silo inbox.
+- **Live Activity log** — Inspect every poll, classification, action, and forward in real time (with an option to open automatically on launch).
+- **Quiet hours & automatic updates** — Pause digest notifications on your own schedule, and stay up to date automatically via Sparkle 2.
 
-## Configuration
+## Works with [Silo](https://silo.day)
 
-Rules live in `~/Library/Application Support/Postmark/PostmarkRules.json`, created on first launch from the committed `Postmark/Resources/PostmarkRules.json.template`. Edit it directly or via **Settings → Rules**.
+Postmark is built to pair seamlessly with **[Silo](https://silo.day)** for freelance crew and production workflows.
 
-The shipped template contains the exact classification prompts ported verbatim from the n8n Email Triage workflow, so a Postmark classification is driven by byte-identical instructions to the pipeline it replaces.
+Regardless of how an email is categorized, Postmark inspects incoming attachments (and, if enabled, inline HTML email bodies) to identify shoot paperwork:
 
-## Usage
+- **Call Sheets**
+- **Movement Orders**
+- **Risk Assessments**
+- **Storyboards**
+- **Treatments**
+- **Specs**
 
-- Click the menu-bar icon → **Triage Now** runs a poll immediately.
-- **Enable Triage** toggles the 15-minute background schedule (off by default until shadow mode passes).
-- **Quiet Hours** suppresses the digest notification.
-- The status icon walks `envelope` → `envelope.badge` → `hourglass` → `envelope.badge.fill` (digest ready) / `exclamationmark.triangle.fill` (errors).
+Eligible documents are forwarded directly to your personal `@mail.silo.day` inbound address (optionally attaching the email body as a PDF so inline details travel with the document), while invoices, logos, signatures, and unrelated files are left untouched. Choose which document types to forward and manage your inbound address in **Settings → Silo**.
 
-## Installation
+## Getting Started
 
-**Requirements:** macOS 14 (Sonoma) or later. Grant **Automation** permission for Mail when prompted. Postmark reads Mail via AppleScript only, so no Accessibility permission is required for inbox enumeration.
+**Requirements:** macOS 14 (Sonoma) or later and Apple Mail.
 
-Grab the latest `.dmg` from the [releases](https://github.com/bencolson/Postmark/releases).
+1. **Install:** Download the latest `Postmark.dmg` from [GitHub Releases](https://github.com/bencolson/Postmark/releases/latest) and drag **Postmark** to your Applications folder.
+2. **Grant permissions:** Launch Postmark from Applications and allow **Automation** access to Apple Mail when prompted. (For instant triggers when mail arrives, enable the **PostmarkMail** extension in **Mail → Settings → Extensions**.)
+3. **Connect an AI provider:** Click the Postmark menu-bar icon, open **Settings → Providers**, choose **OpenRouter**, **OpenAI**, or **Anthropic**, pick a model, and paste your API key.
+4. **Configure Rules (and optional Silo):**
+   - Review your categories, actions, and prompts in **Settings → Rules**.
+   - Turn on **Dry-run mode** and right-click the menu-bar icon → **Triage Now (Dry Run)** to preview what Postmark would do in the **Activity** window.
+   - If you use **[Silo](https://silo.day)**, enter your `@mail.silo.day` address in **Settings → Silo**.
+5. **Go live:** Turn off **Dry-run mode** and switch on **Automatic Triage** in **Settings → General** (or from the right-click menu-bar menu).
+
+> **Tip:** Left-click the menu-bar icon to open **Settings**; right-click for quick actions (**Triage Now**, **Automatic Triage**, **Activity…**, and **Check for Updates…**).
+
+## Privacy
+
+- **Secrets stay in Keychain:** Your AI API keys and Silo inbound address are stored exclusively in macOS Keychain — never in plain-text config files.
+- **Direct to your provider:** Email content is sent only to the AI provider you configure (and eligible production documents to your own `@mail.silo.day` address).
+- **Local storage:** Rules live locally at `~/Library/Application Support/Postmark/PostmarkRules.json`, and cooldown history stays in a local SQLite database.
+- **No telemetry:** Zero analytics, tracking, or third-party servers.
 
 ## Building from Source
+
+Requires Xcode 16+ on macOS 14+.
 
 ```bash
 git clone https://github.com/bencolson/Postmark.git
@@ -64,41 +80,24 @@ make build
 make run
 ```
 
-### Available Make Targets
+Open `Postmark.xcodeproj` in Xcode to build, run, or inspect SwiftUI Previews directly.
 
 | Command | Description |
 |---------|-------------|
-| `make build` | Debug build (renders icon + compiles) |
-| `make run` | Build and launch the app |
-| `make release` | Optimized universal (arm64 + x86_64) build |
-| `make sign` | Code sign (ad-hoc or with `SIGNING_IDENTITY`) |
-| `make dmg` | Create a `.dmg` installer |
-| `make render-icon` | Regenerate app-icon slices (design master: `scripts/icon/postmark-icon.svg`) |
-| `make appcast` | Generate the Sparkle `appcast.xml` from GitHub releases |
+| `make build` | Debug build (`build/Postmark.app`, embeds Sparkle, signs inside-out) |
+| `make run` | Build and launch Postmark |
+| `make release` | Optimized universal (`arm64` + `x86_64`) build |
+| `make sign` | Developer ID–signed build (requires `Makefile.local`) |
+| `make release-dmg` | Signed, notarized, stapled `build/Postmark.dmg` |
+| `make version` | Show current version & build number from `Config/Version.xcconfig` |
+| `make release-patch` / `release-minor` / `release-major` | Bump `Config/Version.xcconfig`, commit, and tag `vX.Y.Z` |
+| `make publish` | Sign & notarize locally, sign Sparkle appcast, and publish GitHub Release |
 | `make clean` | Remove build artifacts |
 
-### Developing in Xcode
+See [docs/RELEASING.md](docs/RELEASING.md) for the versioning, signing, and Sparkle 2 release workflow.
 
-Open `Postmark.xcodeproj` and hit Run — the shared `Postmark` scheme builds and launches the app bundle directly (requires Xcode 16+). The project uses a synchronized folder group, so new Swift files under `Postmark/` are picked up automatically.
+## Credits & License
 
-## Cutover & Shadow Mode
+Postmark was originally forked from [apple-mail-ai-plugin](https://github.com/jpwahle/apple-mail-ai-plugin) by [Jan Philip Wahle](https://github.com/jpwahle), repurposing its macOS menu-bar, SwiftUI, and Apple Mail scripting scaffold into an automatic inbox triage and [Silo](https://silo.day) forwarding app.
 
-Before Postmark replaces n8n, run **shadow mode**:
-
-1. Postmark rules are pinned to match n8n's categories exactly.
-2. In shadow mode Postmark classifies only — no Mail actions, no Silo forwards. It logs outcomes.
-3. Diff Postmark's per-message category against n8n's last clean run (G1 gate: ≤2 divergences over 48h / >200 messages).
-4. Once parity holds + 1 week clean, disable the n8n Email Triage workflow, stop `com.bencolson.email-triage-poll`, then flip Postmark's **Enable Triage** toggle to act for real.
-5. After the mac-data-api `/mail/inbox` family is confirmed unused, delete it.
-
-See the plan file `docs/postmark-plan.md` for the full architecture, rule schema, and validation gates G1–G5.
-
-## Privacy
-
-- Provider API keys are stored in macOS Keychain — never written to disk as plaintext.
-- Email content is sent only to your chosen LLM provider and (for forwardable attachments) to your siloed Silo inbound address — never anywhere else.
-- No analytics, no telemetry, no data collection.
-
-## License
-
-[MIT](LICENSE)
+Released under the [MIT License](LICENSE).

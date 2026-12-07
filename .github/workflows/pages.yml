@@ -1,0 +1,52 @@
+name: Publish Sparkle Appcast
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy-pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download signed appcast.xml from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p pages
+          TAG="${{ github.event.release.tag_name }}"
+          if [ -n "$TAG" ]; then
+            gh release download "$TAG" --repo "${{ github.repository }}" --pattern "appcast.xml" --dir pages
+          else
+            gh release download --repo "${{ github.repository }}" --pattern "appcast.xml" --dir pages
+          fi
+          test -s pages/appcast.xml
+
+          cat > pages/index.html <<'HTML'
+          <!doctype html>
+          <meta charset="utf-8">
+          <meta http-equiv="refresh" content="0; url=https://github.com/bencolson/Postmark/releases">
+          <title>Postmark Updates</title>
+          <p><a href="https://github.com/bencolson/Postmark/releases">Postmark Releases</a> · <a href="appcast.xml">Sparkle Appcast</a></p>
+          HTML
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

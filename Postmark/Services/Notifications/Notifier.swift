@@ -9,9 +9,6 @@ final class Notifier {
 
     private var authorized = false
     private var quietHours: QuietHours?
-    /// Menu-bar Quiet Hours toggle: suppresses ALL digests when set, independent
-    /// of the scheduled quiet-hours window in the rules file.
-    var forceQuiet = false
 
     func setQuietHours(_ qh: QuietHours?) {
         quietHours = qh
@@ -19,8 +16,7 @@ final class Notifier {
 
     /// True when digest notifications should be suppressed right now.
     func isQuietNow() -> Bool {
-        if forceQuiet { return true }
-        guard let qh = quietHours else { return false }
+        guard let qh = quietHours, qh.isEnabled else { return false }
         let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
         let now = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
         guard let s = parseMinutes(qh.start), let e = parseMinutes(qh.end) else { return false }

@@ -5,8 +5,6 @@ import UserNotifications
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private static let defaultPollInterval: TimeInterval = 15 * 60
-
     private var statusItem: NSStatusItem!
     private var statusMenu: NSMenu!
     private var settingsWindow: NSWindow?
@@ -14,16 +12,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var triageNowItem: NSMenuItem!
     private var enableTriageItem: NSMenuItem!
+    private var dryRunStatusItem: NSMenuItem!
     private var digestItem: NSMenuItem!
-    private var quietHoursItem: NSMenuItem!
-    private var updateMenuItem: NSMenuItem!
-    private var updateSeparator: NSMenuItem!
+    private var checkUpdatesItem: NSMenuItem!
 
     private var pollTimer: Timer?
     private var lastRun: TriageRun?
     private var isBusy = false
     private var hadErrors = false
-    private var updateStateCancellable: AnyCancellable?
+    private var canCheckUpdatesCancellable: AnyCancellable?
 
     let settingsStore = SettingsStore()
     private let triage = TriageCoordinator()
@@ -33,7 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Icon state machine (viewfinder-envelope family)
 
     private enum IconState {
-        case disabled     // triage off
+        case disabled     // automatic triage off
         case idle         // armed, nothing pending
         case busy         // polling
         case digest       // results waiting
@@ -65,10 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trigger.start()
         mailKitTrigger = trigger
 
+        if settingsStore.openActivityOnLaunch {
+            openActivity()
+        }
+
         Task {
             await Notifier.shared.requestAuthorizationIfNeeded()
         }
-        Task { updateChecker.checkForUpdates() }
     }
 
     // MARK: - Menu bar
@@ -79,29 +79,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         triageNowItem = NSMenuItem(title: "Triage Now", action: #selector(triageNow), keyEquivalent: "t")
         triageNowItem.target = self
 
-        enableTriageItem = NSMenuItem(title: "Enable Triage", action: #selector(toggleTriage), keyEquivalent: "")
+        enableTriageItem = NSMenuItem(title: "Automatic Triage", action: #selector(toggleTriage), keyEquivalent: "")
         enableTriageItem.target = self
+
+        dryRunStatusItem = NSMenuItem(title: "Dry-Run Active (no Mail actions)", action: nil, keyEquivalent: "")
+        dryRunStatusItem.isEnabled = false
+        dryRunStatusItem.isHidden = true
 
         digestItem = NSMenuItem(title: "No runs yet", action: nil, keyEquivalent: "")
         digestItem.isEnabled = false
 
-        quietHoursItem = NSMenuItem(title: "Quiet Hours", action: #selector(toggleQuietHours), keyEquivalent: "")
-        quietHoursItem.target = self
-
-        // Reserved slot for "Install Update vX.Y.Z…".
-        updateMenuItem = NSMenuItem(title: "", action: #selector(installUpdate), keyEquivalent: "")
-        updateMenuItem.target = self
-        updateMenuItem.isHidden = true
-        updateSeparator = NSMenuItem.separator()
-        updateSeparator.isHidden = true
+        checkUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        checkUpdatesItem.target = self
 
         statusMenu = NSMenu()
-        statusMenu.addItem(updateMenuItem)
-        statusMenu.addItem(updateSeparator)
         statusMenu.addItem(triageNowItem)
         statusMenu.addItem(enableTriageItem)
+        statusMenu.addItem(dryRunStatusItem)
         statusMenu.addItem(digestItem)
-        statusMenu.addItem(quietHoursItem)
         #if DEBUG
         let clearAnalysisItem = NSMenuItem(
             title: "Clear Cooldown & Analysis",
@@ -116,11 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let activityItem = NSMenuItem(title: "Activity…", action: #selector(openActivity), keyEquivalent: "a")
         activityItem.keyEquivalentModifierMask = [.command, .shift]
         statusMenu.addItem(activityItem)
+        statusMenu.addItem(checkUpdatesItem)
         statusMenu.addItem(NSMenuItem.separator())
         statusMenu.addItem(NSMenuItem(title: "Quit Postmark", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
 
         if let button = statusItem.button {
-            button.image = MenuBarGlyph.image()
+            let glyph = MenuBarGlyph.image()
+            glyph.isTemplate = true
+            button.image = glyph
             button.appearsDisabled = true
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -158,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let enabled = !settingsStore.triageEnabled
         do {
             try settingsStore.setTriageEnabled(enabled)
-            ActivityLog.shared.record("Triage \(enabled ? "enabled" : "disabled")", kind: .app)
+            ActivityLog.shared.record("Automatic triage \(enabled ? "enabled" : "paused")", kind: .app)
         } catch {
             ActivityLog.shared.record("Could not update rules file: \(error.localizedDescription)", kind: .error, level: .error)
             Notifier.shared.postErrors(["Could not update rules file: \(error.localizedDescription)"])
@@ -166,15 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshTriageMenuState()
     }
 
-    @objc private func toggleQuietHours() {
-        settingsStore.quietHoursEnabled.toggle()
-        Notifier.shared.forceQuiet = settingsStore.quietHoursEnabled
-        quietHoursItem.state = settingsStore.quietHoursEnabled ? .on : .off
-        ActivityLog.shared.record("Quiet hours \(settingsStore.quietHoursEnabled ? "on" : "off")", kind: .app)
-    }
-
-    @objc private func installUpdate() {
-        updateChecker.install()
+    @objc private func checkForUpdates() {
+        ActivityLog.shared.record("Checking for updates (Sparkle)", kind: .app, level: .debug)
+        updateChecker.checkForUpdates()
     }
 
     // MARK: - Triage binding
@@ -205,14 +197,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshTriageMenuState() {
+        settingsStore.refreshFromRules()
         let enabled = settingsStore.triageEnabled
+        let dryRun = settingsStore.isDryRun
+
+        enableTriageItem.title = "Automatic Triage"
         enableTriageItem.state = enabled ? .on : .off
-        enableTriageItem.title = enabled ? "Disable Triage" : "Enable Triage"
-        quietHoursItem.state = settingsStore.quietHoursEnabled ? .on : .off
-        Notifier.shared.forceQuiet = settingsStore.quietHoursEnabled
+
+        triageNowItem.title = dryRun ? "Triage Now (Dry Run)" : "Triage Now"
+        dryRunStatusItem.isHidden = !dryRun
+
         if let rules = RulesStore.shared.load() {
             Notifier.shared.setQuietHours(rules.polling.quietHours)
-            triageNowItem.title = settingsStore.triageEnabled ? "Triage Now" : "Triage Now (shadow mode)"
         }
         refreshIcon()
     }
@@ -236,20 +232,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyIconState(_ state: IconState) {
         guard let button = statusItem.button else { return }
+        let image: NSImage?
         switch state {
         case .disabled, .idle, .digest:
-            button.image = MenuBarGlyph.image()
+            image = MenuBarGlyph.image()
         case .busy:
-            button.image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Postmark")
+            image = NSImage(systemSymbolName: "hourglass", accessibilityDescription: "Postmark")
         case .error:
-            button.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Postmark")
+            image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Postmark")
         }
-        button.image?.isTemplate = true
-        // Triage off: same glyph, dimmed (replaces the old envelope vs envelope.badge distinction).
+        image?.isTemplate = true
+        button.image = image
         button.appearsDisabled = state == .disabled
-        // No contentTintColor: the macOS 26 menu bar overrides coloured tints
-        // on template images inconsistently (rendered white or black instead of
-        // the colour). State is carried by the symbol alone.
         button.contentTintColor = nil
     }
 
@@ -273,12 +267,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pollTimer?.invalidate()
         pollTimer = nil
 
-        // Polling off means truly off: no scheduled runs at all. `Triage Now`
-        // (manual) is the only path that runs when `polling.enabled` is false,
-        // and it drops to shadow mode. The MailKit signal path is gated the
-        // same way in TriageTrigger.
+        // Automatic triage off: no scheduled runs at all. Only manual "Triage Now"
+        // runs when paused. The MailKit signal path is gated the same way in TriageTrigger.
         guard settingsStore.triageEnabled else {
-            ActivityLog.shared.record("Polling disabled — no scheduled runs", kind: .app, level: .debug)
+            ActivityLog.shared.record("Automatic triage paused — no scheduled runs", kind: .app, level: .debug)
             return
         }
 
@@ -301,40 +293,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Updates
 
     private func observeUpdateState() {
-        updateStateCancellable = updateChecker.$state
+        canCheckUpdatesCancellable = updateChecker.$canCheckForUpdates
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
-                let isReady: Bool
-                if case .readyToInstall = state { isReady = true } else { isReady = false }
-                if isReady {
-                    let version = self?.updateChecker.latestVersion ?? "new version"
-                    self?.updateMenuItem.title = "Install Update v\(version)…"
-                }
-                self?.updateMenuItem.isHidden = !isReady
-                self?.updateSeparator.isHidden = !isReady
-
-                Task { @MainActor in
-                    guard let self else { return }
-                    switch state {
-                    case .downloading:
-                        self.recordUpdateState("Downloading update")
-                    case .readyToInstall:
-                        if let version = self.updateChecker.latestVersion {
-                            self.recordUpdateState("Update v\(version) ready to install")
-                        }
-                    case .failed(let message):
-                        self.recordUpdateState("Update failed: \(message)", level: .error)
-                    case .installing:
-                        self.recordUpdateState("Installing update")
-                    case .idle, .checking, .upToDate:
-                        break
-                    }
-                }
+            .sink { [weak self] canCheck in
+                self?.checkUpdatesItem.isEnabled = canCheck
             }
-    }
-
-    private func recordUpdateState(_ message: String, level: ActivityLog.Level = .info) {
-        ActivityLog.shared.record("Update: \(message)", kind: .app, level: level)
     }
 
     // MARK: - Settings window
@@ -359,7 +322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environmentObject(updateChecker)
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 860, height: 620),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -367,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.title = "Postmark"
         window.contentView = NSHostingView(rootView: view)
         window.center()
-        window.contentMinSize = NSSize(width: 1000, height: 520)
+        window.contentMinSize = NSSize(width: 740, height: 520)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
@@ -386,16 +349,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let rootView = ActivityWindowView(log: ActivityLog.shared)
+            .environmentObject(settingsStore)
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Postmark Activity"
-        window.contentView = NSHostingView(rootView: ActivityWindowView(log: ActivityLog.shared))
+        window.contentView = NSHostingView(rootView: rootView)
         window.center()
-        window.contentMinSize = NSSize(width: 620, height: 360)
+        window.contentMinSize = NSSize(width: 640, height: 360)
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.makeKeyAndOrderFront(nil)

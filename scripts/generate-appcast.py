@@ -1,114 +1,196 @@
 #!/usr/bin/env python3
-"""Generates a Sparkle-compatible appcast feed for Postmark from GitHub releases.
+"""Generates/updates Sparkle 2 `appcast.xml` for Postmark.
 
-Public GitHub release metadata already carries everything a Sparkle feed needs
-(short version string, DMG download URL, release notes). This script renders
-that into a `appcast.xml` at the repo root, ready to publish via GitHub Pages
-or raw.githubusercontent.com — see the Makefile `appcast` target.
+Signs the local DMG with Sparkle's `sign_update` binary (using SPARKLE_PRIV_KEY
+via stdin in CI, or the local macOS Keychain when run interactively) and merges
+the release entry into any existing appcast feed so prior releases stay intact.
 
-   make appcast        -> python3 scripts/generate-appcast.py
-
-Requires `gh` to be authenticated, or a GITHUB_TOKEN in the environment.
-If SPARKLE_PRIV_KEY (the Sparkle EdDSA private key) is present, the DMG's
-signature is generated with `./bin/sign_update` (from the Sparkle binary
-distribution). Without it, the feed carries an empty signature — Sparkle
-clients will see the update but refuse to install unless signed.
+Usage:
+    python3 scripts/generate-appcast.py \
+        --dmg build/Postmark.dmg \
+        --version 0.2.0 \
+        --build 1 \
+        --tag v0.2.0 \
+        --output appcast.xml \
+        [--existing https://bencolson.github.io/Postmark/appcast.xml]
 """
-import json
+from __future__ import annotations
+
+import argparse
 import os
+import shutil
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import format_datetime
+from pathlib import Path
 
 REPO = "bencolson/Postmark"
-BASE_URL = f"https://api.github.com/repos/{REPO}"
-DMG_NAME = "Postmark.dmg"
+SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+DC_NS = "http://purl.org/dc/elements/1.1/"
+MIN_MACOS = "14.0"
+
+ET.register_namespace("sparkle", SPARKLE_NS)
+ET.register_namespace("dc", DC_NS)
 
 
-def api(path: str) -> dict | list:
-    req = urllib.request.Request(f"{BASE_URL}/{path}", headers={"Accept": "application/vnd.github+json"})
-    if token := os.environ.get("GITHUB_TOKEN"):
-        req.add_header("Authorization", f"Bearer {token}")
+def find_sign_update(root: Path) -> Path:
+    candidates: list[Path] = []
+    if env_bin := os.environ.get("SPARKLE_BIN_DIR"):
+        candidates.append(Path(env_bin) / "sign_update")
+    candidates.extend([
+        root / "build/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update",
+        root / ".build/artifacts/sparkle/Sparkle/bin/sign_update",
+        root / "bin/sign_update",
+    ])
+    if on_path := shutil.which("sign_update"):
+        candidates.append(Path(on_path))
+
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+
+    sys.exit(
+        "❌ Could not find Sparkle's `sign_update` binary. "
+        "Run `make build` first so Xcode resolves the Sparkle package, or set SPARKLE_BIN_DIR."
+    )
+
+
+def sign_dmg(sign_update: Path, dmg: Path) -> str:
+    priv_key = os.environ.get("SPARKLE_PRIV_KEY", "").strip()
+    if priv_key:
+        proc = subprocess.run(
+            [str(sign_update), "--ed-key-file", "-", "-p", str(dmg)],
+            input=priv_key + "\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    else:
+        proc = subprocess.run(
+            [str(sign_update), "-p", str(dmg)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    if proc.returncode != 0:
+        sys.exit(f"❌ sign_update failed ({proc.returncode}): {proc.stderr.strip()}")
+
+    sig = proc.stdout.strip().splitlines()[-1].strip()
+    if not sig:
+        sys.exit("❌ sign_update produced an empty EdDSA signature")
+    return sig
+
+
+def load_existing_items(source: str | None) -> list[ET.Element]:
+    if not source:
+        return []
+    raw: bytes | None = None
+    if source.startswith(("http://", "https://")):
+        try:
+            with urllib.request.urlopen(source, timeout=15) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return []
+            print(f"⚠️  Could not fetch existing appcast ({exc}) — starting fresh")
+            return []
+        except Exception as exc:
+            print(f"⚠️  Could not fetch existing appcast ({exc}) — starting fresh")
+            return []
+    else:
+        p = Path(source)
+        if not p.is_file():
+            return []
+        raw = p.read_bytes()
+
     try:
-        with urllib.request.urlopen(req) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            print(f"Repository {REPO} not found or has no releases yet — publish a release on GitHub first.")
-            sys.exit(1)
-        raise
+        tree = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        print(f"⚠️  Existing appcast was invalid XML ({exc}) — starting fresh")
+        return []
+
+    channel = tree.find("channel")
+    return list(channel.findall("item")) if channel is not None else []
 
 
-def sign(dmg_url: str) -> str:
-    """Best-effort EdDSA signature of the DMG when a Sparkle key is available."""
-    key = os.environ.get("SPARKLE_PRIV_KEY")
-    if not key:
-        print("⚠️  SPARKLE_PRIV_KEY not set — appcast will carry an empty signature")
-        return ""
-    return subprocess.run(
-        ["bin/sign_update", dmg_url, key], capture_output=True, text=True, check=True
-    ).stdout.strip()
+def item_version_key(item: ET.Element) -> tuple[str, str]:
+    ver = item.findtext(f"{{{SPARKLE_NS}}}version") or ""
+    short = item.findtext(f"{{{SPARKLE_NS}}}shortVersionString") or ""
+    return (ver, short)
+
+
+def make_item(version: str, build: str, tag: str, dmg: Path, signature: str) -> ET.Element:
+    release_url = f"https://github.com/{REPO}/releases/tag/{tag}"
+    dmg_url = f"https://github.com/{REPO}/releases/download/{tag}/{dmg.name}"
+    length = str(dmg.stat().st_size)
+
+    item = ET.Element("item")
+    ET.SubElement(item, "title").text = f"Version {version}"
+    ET.SubElement(item, f"{{{SPARKLE_NS}}}version").text = build
+    ET.SubElement(item, f"{{{SPARKLE_NS}}}shortVersionString").text = version
+    ET.SubElement(item, f"{{{SPARKLE_NS}}}minimumSystemVersion").text = MIN_MACOS
+    ET.SubElement(item, f"{{{SPARKLE_NS}}}releaseNotesLink").text = release_url
+    ET.SubElement(item, "pubDate").text = format_datetime(datetime.now(timezone.utc))
+    ET.SubElement(item, "link").text = release_url
+    ET.SubElement(
+        item,
+        "enclosure",
+        {
+            "url": dmg_url,
+            f"{{{SPARKLE_NS}}}edSignature": signature,
+            "length": length,
+            "type": "application/octet-stream",
+        },
+    )
+    return item
 
 
 def main() -> int:
-    releases = api("releases")
-    if not isinstance(releases, list) or not releases:
-        print("No GitHub releases found. Publish a release first.")
-        return 1
+    root_dir = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(description="Generate Sparkle 2 appcast.xml for Postmark.")
+    parser.add_argument("--dmg", required=True, type=Path, help="Path to notarized Postmark.dmg")
+    parser.add_argument("--version", required=True, help="Marketing SemVer (e.g. 0.2.0)")
+    parser.add_argument("--build", required=True, help="Monotonic build number (CFBundleVersion)")
+    parser.add_argument("--tag", help="GitHub release tag (defaults to v<version>)")
+    parser.add_argument("--existing", help="Existing appcast.xml file path or URL to preserve history")
+    parser.add_argument("--output", default="appcast.xml", type=Path, help="Output appcast.xml path")
+    args = parser.parse_args()
 
-    root = ET.Element(
-        "rss",
-        {"xmlns:sparkle": "http://www.andymatuschak.org/xml-namespaces/sparkle",
-         "xmlns:dc": "http://purl.org/dc/elements/1.1/", "version": "2.0"},
-    )
-    channel = ET.SubElement(root, "channel")
+    if not args.dmg.is_file():
+        sys.exit(f"❌ DMG not found: {args.dmg}")
+
+    tag = args.tag or f"v{args.version}"
+    sign_update = find_sign_update(root_dir)
+    signature = sign_dmg(sign_update, args.dmg)
+
+    new_item = make_item(args.version, args.build, tag, args.dmg, signature)
+    existing_items = [
+        it for it in load_existing_items(args.existing)
+        if item_version_key(it) != (args.build, args.version)
+    ]
+
+    rss = ET.Element("rss", {"version": "2.0"})
+    channel = ET.SubElement(rss, "channel")
     ET.SubElement(channel, "title").text = "Postmark"
-    ET.SubElement(channel, "description").text = "Inbox triage + call-sheet forwarding for Apple Mail."
+    ET.SubElement(channel, "link").text = f"https://github.com/{REPO}"
+    ET.SubElement(channel, "description").text = "Inbox triage and production-doc forwarding for Apple Mail."
     ET.SubElement(channel, "language").text = "en"
 
-    for release in releases:
-        if release.get("draft"):
-            continue
-        tag = release.get("tag_name") or ""
-        version = tag[1:] if tag.startswith("v") else tag
-        published = release.get("published_at") or ""
+    channel.append(new_item)
+    for old_item in existing_items[:20]:
+        channel.append(old_item)
 
-        item = ET.SubElement(channel, "item")
-        ET.SubElement(item, "title").text = version
-        ET.SubElement(item, "sparkle:version").text = version
-        ET.SubElement(item, "sparkle:shortVersionString").text = version
-        ET.SubElement(item, "sparkle:minimumSystemVersion").text = "14.0"
-        ET.SubElement(item, "sparkle:releaseNotesLink").text = release["html_url"]
-        ET.SubElement(item, "pubDate").text = (
-            datetime.fromisoformat(published.replace("Z", "+00:00")).strftime("%a, %d %b %Y %H:%M:%S %z")
-            if published else "Mon, 01 Jan 2026 00:00:00 +0000"
-        )
-        ET.SubElement(item, "link").text = release["html_url"]
-
-        for asset in release.get("assets", []):
-            if asset.get("name") == DMG_NAME:
-                url = asset["browser_download_url"]
-                enclosure = ET.SubElement(
-                    item, "enclosure",
-                    {
-                        "url": url,
-                        "sparkle:edSignature": sign(url),
-                        "sparkle:dsaSignature": "",
-                        "length": str(asset.get("size", 0)),
-                        "type": "application/octet-stream",
-                    },
-                )
-                break
-
-    ET.indent(root, space="  ")
-    tree = ET.ElementTree(root)
-    tree.write("appcast.xml", encoding="utf-8", xml_declaration=True)
-    print("✅ Wrote appcast.xml")
+    ET.indent(rss, space="  ")
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(rss).write(args.output, encoding="utf-8", xml_declaration=True)
+    print(f"✅ Wrote {args.output} (v{args.version} build {args.build}, {1 + len(existing_items[:20])} item(s))")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

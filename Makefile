@@ -1,11 +1,17 @@
 APP_NAME = Postmark
 BUNDLE_NAME = Postmark
 BUNDLE_ID = ltd.colson.postmark
-VERSION = 0.2.0
 BUILD_DIR = build
 APP_BUNDLE = $(BUILD_DIR)/$(APP_NAME).app
 EXECUTABLE = $(APP_BUNDLE)/Contents/MacOS/$(BUNDLE_NAME)
 ICONSET = Postmark/Resources/Assets.xcassets/AppIcon.appiconset
+VERSION_XCCONFIG = Config/Version.xcconfig
+SPARKLE_BIN_DIR = $(BUILD_DIR)/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin
+
+# Single source of truth for version + build number (shared with Xcode targets).
+VERSION ?= $(shell sed -n 's/^MARKETING_VERSION[[:space:]]*=[[:space:]]*//p' $(VERSION_XCCONFIG) | tr -d '[:space:]')
+BUILD_NUMBER ?= $(shell sed -n 's/^CURRENT_PROJECT_VERSION[[:space:]]*=[[:space:]]*//p' $(VERSION_XCCONFIG) | tr -d '[:space:]')
+
 # Release/distribution config. Never commit credentials to this repo:
 # * Developer ID + team id live in Makefile.local (gitignored).
 # * The notary password / API key is stored in the macOS keychain ONLY, via
@@ -21,8 +27,44 @@ TEAM_ID ?=
 # notarytool keychain profile (created by `make notary-login`)
 KEYCHAIN_PROFILE ?= PostmarkNotary
 SPARKLE_PRIV_KEY ?=
+APPCAST_URL ?= https://bencolson.github.io/Postmark/appcast.xml
 
-.PHONY: build run clean release dmg sign notarize release-dmg install uninstall render-icon appcast test setup notary-login
+.PHONY: build run clean release dmg sign notarize release-dmg publish install uninstall render-icon \
+        appcast setup notary-login version bump-patch bump-minor bump-major \
+        release-patch release-minor release-major sparkle-keygen
+
+# Print current marketing version & monotonic build number.
+version:
+	@echo "Postmark v$(VERSION) (build $(BUILD_NUMBER))"
+
+# Bump version in Config/Version.xcconfig (without committing/tagging).
+bump-patch:
+	@bash scripts/bump-version.sh patch
+
+bump-minor:
+	@bash scripts/bump-version.sh minor
+
+bump-major:
+	@bash scripts/bump-version.sh major
+
+# Bump version, commit Config/Version.xcconfig, and create annotated vX.Y.Z tag.
+release-patch:
+	@bash scripts/bump-version.sh patch --tag
+
+release-minor:
+	@bash scripts/bump-version.sh minor --tag
+
+release-major:
+	@bash scripts/bump-version.sh major --tag
+
+# Check or generate Sparkle EdDSA signing key in macOS Keychain.
+sparkle-keygen:
+	@test -x "$(SPARKLE_BIN_DIR)/generate_keys" || { \
+		echo "Resolving Sparkle package…"; \
+		xcodebuild -project $(BUNDLE_NAME).xcodeproj -scheme $(BUNDLE_NAME) \
+			-derivedDataPath $(BUILD_DIR)/DerivedData -resolvePackageDependencies; \
+	}
+	@"$(SPARKLE_BIN_DIR)/generate_keys"
 
 # Render the app icon slices from scripts/render-icon.swift. No-op when slices
 # are already newer than the script.
@@ -33,96 +75,63 @@ render-icon:
 		swift scripts/render-icon.swift; \
 	fi
 
-# Generate the Sparkle appcast XML (public, OSS-friendly) from the latest GitHub
-# release. The feed lives in the public GitHub release assets; this target turns
-# the release metadata into a Sparkle-edition appcast. Run after a release.
+# Generate/update Sparkle appcast.xml from build/Postmark.dmg.
 appcast:
-	@python3 scripts/generate-appcast.py
+	@SPARKLE_BIN_DIR="$(SPARKLE_BIN_DIR)" python3 scripts/generate-appcast.py \
+		--dmg "$(BUILD_DIR)/$(BUNDLE_NAME).dmg" \
+		--version "$(VERSION)" \
+		--build "$(BUILD_NUMBER)" \
+		--tag "v$(VERSION)" \
+		--existing "$(APPCAST_URL)" \
+		--output "$(BUILD_DIR)/appcast.xml"
 
-# Development build (assumes icon rendered). Every build/install target ends by
-# re-running register-mailkit-appex.sh so only ONE PostmarkMail.appex stays
-# registered with PlugInKit (duplicates break Mail with "other version in use").
+# Development build (assumes icon rendered). Copies the complete .app bundle
+# (including Sparkle.framework + Info.plist), swaps the MailKit appex binary
+# with the bare-swiftc build, re-signs inside-out, and keeps a single appex
+# registered with PlugInKit.
 build: render-icon
-	@mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
-	@mkdir -p "$(APP_BUNDLE)/Contents/Resources"
 	xcodebuild -project $(BUNDLE_NAME).xcodeproj \
 		-scheme $(BUNDLE_NAME) \
 		-configuration Debug \
 		-destination 'platform=macOS' \
 		-derivedDataPath $(BUILD_DIR)/DerivedData \
+		MARKETING_VERSION="$(VERSION)" \
+		CURRENT_PROJECT_VERSION="$(BUILD_NUMBER)" \
 		ENABLE_DEBUG_DYLIB=NO \
 		CODE_SIGNING_ALLOWED=NO \
 		build
-	@cp "$(BUILD_DIR)/DerivedData/Build/Products/Debug/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)" "$(EXECUTABLE)"
-	@if [ -d "$(BUILD_DIR)/DerivedData/Build/Products/Debug/$(BUNDLE_NAME).app/Contents/PlugIns" ]; then \
-		mkdir -p "$(APP_BUNDLE)/Contents/PlugIns" && \
-		cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Debug/$(BUNDLE_NAME).app/Contents/PlugIns/." "$(APP_BUNDLE)/Contents/PlugIns/"; \
-		codesign --force --sign - \
-			--entitlements PostmarkMail/PostmarkMail.entitlements \
-			"$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"; \
-	fi
-	@codesign --force --sign - \
-		--entitlements Postmark/Entitlements/Postmark.entitlements \
-		"$(EXECUTABLE)"
-	@bash scripts/build-mailkit-appex.sh "$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
-	@codesign --force --sign - --entitlements PostmarkMail/PostmarkMail.entitlements \
-		"$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
-	@cp "$(BUILD_DIR)/DerivedData/Build/Products/Debug/$(BUNDLE_NAME).app/Contents/Resources/AppIcon.icns" "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
+	@rm -rf "$(APP_BUNDLE)"
+	@mkdir -p "$(BUILD_DIR)"
+	@cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Debug/$(BUNDLE_NAME).app" "$(APP_BUNDLE)"
 	@cp Postmark/Resources/PostmarkRules.json.template "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
-	@cp Postmark/App/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $(BUNDLE_ID)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $(BUNDLE_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleName string $(APP_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $(APP_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $(VERSION)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 1" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :NSPrincipalClass string NSApplication" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@echo "\n✅ Built: $(APP_BUNDLE)"
+	@bash scripts/build-mailkit-appex.sh "$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
+	@bash scripts/sign-bundle.sh "$(APP_BUNDLE)" -
+	@echo "\n✅ Built: $(APP_BUNDLE) v$(VERSION) ($(BUILD_NUMBER))"
 	@bash scripts/register-mailkit-appex.sh
 
-# Release build (optimized, universal: arm64 + x86_64)
+# Release build (optimized, universal: arm64 + x86_64, ad-hoc signed)
 release: render-icon
-	@mkdir -p "$(APP_BUNDLE)/Contents/MacOS"
-	@mkdir -p "$(APP_BUNDLE)/Contents/Resources"
 	xcodebuild -project $(BUNDLE_NAME).xcodeproj \
 		-scheme $(BUNDLE_NAME) \
 		-configuration Release \
 		-destination 'generic/platform=macOS' \
 		-derivedDataPath $(BUILD_DIR)/DerivedData \
+		MARKETING_VERSION="$(VERSION)" \
+		CURRENT_PROJECT_VERSION="$(BUILD_NUMBER)" \
 		ARCHS="arm64 x86_64" \
 		ONLY_ACTIVE_ARCH=NO \
 		CODE_SIGNING_ALLOWED=NO \
 		build
-	@cp "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app/Contents/MacOS/$(BUNDLE_NAME)" "$(EXECUTABLE)"
-	@if [ -d "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app/Contents/PlugIns" ]; then \
-		mkdir -p "$(APP_BUNDLE)/Contents/PlugIns" && \
-		cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app/Contents/PlugIns/." "$(APP_BUNDLE)/Contents/PlugIns/"; \
-		codesign --force --sign - \
-			--entitlements PostmarkMail/PostmarkMail.entitlements \
-			"$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"; \
-	fi
-	@codesign --force --sign - \
-		--entitlements Postmark/Entitlements/Postmark.entitlements \
-		"$(EXECUTABLE)"
+	@rm -rf "$(APP_BUNDLE)"
+	@mkdir -p "$(BUILD_DIR)"
+	@cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app" "$(APP_BUNDLE)"
+	@cp Postmark/Resources/PostmarkRules.json.template "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
 	@bash scripts/build-mailkit-appex.sh "$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
-	@codesign --force --sign - --entitlements PostmarkMail/PostmarkMail.entitlements \
-		"$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
+	@bash scripts/sign-bundle.sh "$(APP_BUNDLE)" -
 	@lipo "$(EXECUTABLE)" -verify_arch arm64 x86_64 || \
 		{ echo "❌ Expected universal binary, got: $$(lipo -archs "$(EXECUTABLE)")"; exit 1; }
 	@echo "Architectures: $$(lipo -archs "$(EXECUTABLE)")"
-	@cp "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app/Contents/Resources/AppIcon.icns" "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
-	@cp Postmark/Resources/PostmarkRules.json.template "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
-	@cp Postmark/App/Info.plist "$(APP_BUNDLE)/Contents/Info.plist"
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $(BUNDLE_ID)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $(BUNDLE_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleName string $(APP_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $(APP_NAME)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $(VERSION)" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundleVersion string 1" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@/usr/libexec/PlistBuddy -c "Add :NSPrincipalClass string NSApplication" "$(APP_BUNDLE)/Contents/Info.plist" 2>/dev/null || true
-	@echo "\n✅ Release built: $(APP_BUNDLE)"
+	@echo "\n✅ Release built: $(APP_BUNDLE) v$(VERSION) ($(BUILD_NUMBER))"
 	@bash scripts/register-mailkit-appex.sh
 
 # One-time local config. Creates Makefile.local from the example (gitignored,
@@ -135,9 +144,7 @@ setup:
 		echo "Makefile.local already exists."; \
 	fi
 
-# Store notary credentials in the macOS keychain. You will be prompted for your
-# Apple ID app-specific password — it is never written to the repo or to
-# Makefile.local; only the named profile (KEYCHAIN_PROFILE) is referenced.
+# Store notary credentials in the macOS keychain.
 notary-login:
 	@test -n "$(APPLE_ID)" || { echo "❌ Set APPLE_ID in Makefile.local (copy from Makefile.local.example)"; exit 1; }
 	@test -n "$(TEAM_ID)" || { echo "❌ Set TEAM_ID in Makefile.local"; exit 1; }
@@ -145,16 +152,16 @@ notary-login:
 	xcrun notarytool store-credentials "$(KEYCHAIN_PROFILE)" --apple-id "$(APPLE_ID)" --team-id "$(TEAM_ID)"
 	@echo "✅ Credentials stored. Now run: make release-dmg"
 
-# Code sign (for distribution outside App Store). Xcode does the signing so
-# EVERY component — including the PostmarkMail.appex — gets its own
-# entitlements and hardened runtime (--deep re-signing would stamp the appex
-# with the daemon's entitlements and break notarization).
-sign:
+# Code sign (for distribution outside App Store). Signs Sparkle.framework
+# (inside-out), PostmarkMail.appex, and Postmark.app with hardened runtime.
+sign: render-icon
 	@test -n "$(SIGNING_IDENTITY)" || { echo "❌ SIGNING_IDENTITY unset — put it in Makefile.local (see Makefile.local.example)"; exit 1; }
 	@test -n "$(TEAM_ID)" || { echo "❌ TEAM_ID unset — put it in Makefile.local"; exit 1; }
 	xcodebuild -project $(BUNDLE_NAME).xcodeproj -scheme $(BUNDLE_NAME) \
 		-configuration Release -destination 'generic/platform=macOS' \
 		-derivedDataPath $(BUILD_DIR)/DerivedData \
+		MARKETING_VERSION="$(VERSION)" \
+		CURRENT_PROJECT_VERSION="$(BUILD_NUMBER)" \
 		ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
 		CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
 		CODE_SIGN_IDENTITY="$(SIGNING_IDENTITY)" DEVELOPMENT_TEAM="$(TEAM_ID)" \
@@ -163,15 +170,11 @@ sign:
 		OTHER_CODE_SIGN_FLAGS=--timestamp \
 		build
 	@rm -rf "$(APP_BUNDLE)"
-	@mkdir -p "$(APP_BUNDLE)"
-	@cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app/." "$(APP_BUNDLE)/"
+	@mkdir -p "$(BUILD_DIR)"
+	@cp -R "$(BUILD_DIR)/DerivedData/Build/Products/Release/$(BUNDLE_NAME).app" "$(APP_BUNDLE)"
 	@cp Postmark/Resources/PostmarkRules.json.template "$(APP_BUNDLE)/Contents/Resources/" 2>/dev/null || true
 	@bash scripts/build-mailkit-appex.sh "$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
-	@codesign --force --options runtime --timestamp --sign "$(SIGNING_IDENTITY)" \
-		--entitlements PostmarkMail/PostmarkMail.entitlements "$(APP_BUNDLE)/Contents/PlugIns/PostmarkMail.appex"
-	@codesign --force --options runtime --timestamp --sign "$(SIGNING_IDENTITY)" \
-		--entitlements Postmark/Entitlements/Postmark.entitlements "$(APP_BUNDLE)"
-	@codesign --verify --deep --strict "$(APP_BUNDLE)" && echo "✅ Signed + verified: $(APP_BUNDLE)"
+	@bash scripts/sign-bundle.sh "$(APP_BUNDLE)" "$(SIGNING_IDENTITY)"
 	@bash scripts/register-mailkit-appex.sh
 
 # Notarize (requires Apple Developer account + `make notary-login` once).
@@ -196,11 +199,31 @@ release-dmg: notarize
 	@test -n "$(SIGNING_IDENTITY)" || { echo "❌ SIGNING_IDENTITY unset — see Makefile.local.example"; exit 1; }
 	@rm -f "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
 	./scripts/create-dmg.sh "$(APP_NAME)" "$(APP_BUNDLE)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
-	codesign --force --options runtime --sign "$(SIGNING_IDENTITY)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
+	codesign --force --options runtime --timestamp --sign "$(SIGNING_IDENTITY)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
 	xcrun notarytool submit "$(BUILD_DIR)/$(BUNDLE_NAME).dmg" --keychain-profile "$(KEYCHAIN_PROFILE)" --wait
 	xcrun stapler staple "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
 	@spctl -a -vv --type open --context context:primary-signature "$(BUILD_DIR)/$(BUNDLE_NAME).dmg"
-	@echo "✅ Distribution-ready DMG: $(BUILD_DIR)/$(BUNDLE_NAME).dmg"
+	@echo "✅ Distribution-ready DMG: $(BUILD_DIR)/$(BUNDLE_NAME).dmg (v$(VERSION) build $(BUILD_NUMBER))"
+
+# End-to-end local release: sign + notarize DMG → sign Sparkle appcast →
+# push commit/tag → publish GitHub Release (triggers GitHub Pages appcast deploy).
+publish: release-dmg appcast
+	@command -v gh >/dev/null 2>&1 || { echo "❌ gh CLI not installed (brew install gh)"; exit 1; }
+	@if ! git rev-parse "v$(VERSION)" >/dev/null 2>&1; then \
+		echo "❌ Tag v$(VERSION) not found. Run \`make release-patch\` (or commit & tag v$(VERSION)) first."; \
+		exit 1; \
+	fi
+	@git push origin main --follow-tags
+	@if gh release view "v$(VERSION)" >/dev/null 2>&1; then \
+		gh release upload "v$(VERSION)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg" "$(BUILD_DIR)/appcast.xml" --clobber; \
+	else \
+		gh release create "v$(VERSION)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg" "$(BUILD_DIR)/appcast.xml" \
+			--title "Postmark v$(VERSION)" \
+			--generate-notes \
+			--latest; \
+	fi
+	@echo "\n🚀 Published Postmark v$(VERSION) (build $(BUILD_NUMBER))"
+	@echo "   GitHub Actions will deploy appcast.xml to $(APPCAST_URL) shortly."
 
 # Build and run
 run: build
@@ -212,7 +235,7 @@ install: sign
 	@rm -rf "/Applications/$(APP_NAME).app"
 	@cp -R "$(APP_BUNDLE)" "/Applications/$(APP_NAME).app"
 	@RESTART_APPEX=1 bash scripts/register-mailkit-appex.sh
-	@echo "✅ Installed to /Applications/$(APP_NAME).app"
+	@echo "✅ Installed to /Applications/$(APP_NAME).app (v$(VERSION) build $(BUILD_NUMBER))"
 
 # Uninstall from /Applications
 uninstall:

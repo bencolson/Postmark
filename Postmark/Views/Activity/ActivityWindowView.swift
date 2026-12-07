@@ -15,6 +15,7 @@ struct ActivityWindowView: View {
     }
 
     @ObservedObject private var log: ActivityLog
+    @EnvironmentObject private var settingsStore: SettingsStore
     @State private var filter: Filter = .all
     @State private var search = ""
     @State private var followLatest = true
@@ -49,10 +50,30 @@ struct ActivityWindowView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if settingsStore.isDryRun {
+                dryRunBanner
+                Divider()
+            }
             toolbar
             Divider()
             entriesList
         }
+    }
+
+    private var dryRunBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Dry-run active")
+                .fontWeight(.semibold)
+            Text("Classifying and logging only — no Mail actions, Silo forwards, or cooldown updates.")
+                .foregroundStyle(.secondary)
+            Spacer()
+        }
+        .font(.system(size: 11))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12))
     }
 
     // MARK: - Toolbar
@@ -179,3 +200,17 @@ struct ActivityWindowView: View {
         return formatter
     }()
 }
+
+#if DEBUG
+#Preview("Activity — Live") {
+    ActivityWindowView(log: .preview())
+        .environmentObject(SettingsStore.preview(triageEnabled: true, isDryRun: false))
+        .frame(width: 780, height: 520)
+}
+
+#Preview("Activity — Dry-Run") {
+    ActivityWindowView(log: .preview())
+        .environmentObject(SettingsStore.preview(triageEnabled: true, isDryRun: true))
+        .frame(width: 780, height: 520)
+}
+#endif

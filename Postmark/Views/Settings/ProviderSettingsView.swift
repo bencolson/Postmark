@@ -1,108 +1,226 @@
 import SwiftUI
 
-/// API keys are stored in Keychain per provider; the LiteLLM base URL + model are
-/// written into the rules file's `provider` block which the daemon actually uses.
+/// Configures the active LLM provider + model (stored in `PostmarkRules.json`)
+/// and Keychain-backed API keys for OpenRouter, OpenAI, and Anthropic.
 struct ProviderSettingsView: View {
     @EnvironmentObject var settingsStore: SettingsStore
 
-    @State private var litellmBaseURL: String = "http://127.0.0.1:4000/v1"
-    @State private var litellmModel: String = "openrouter/laguna-s-2.1"
-    @State private var savedMessage: String?
+    @State private var isLoaded = false
+    @State private var selectedProvider: AIProvider = .openrouter
+    @State private var model: String = AIProvider.openrouter.defaultModel
+    @State private var saveError: String?
+    @State private var debounceTask: Task<Void, Never>?
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Base URL") {
-                    TextField("http://127.0.0.1:4000/v1", text: $litellmBaseURL)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 260)
-                }
-                LabeledContent("Model (LiteLLM route)") {
-                    TextField("openrouter/laguna-s-2.1", text: $litellmModel)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 260)
-                }
-                LabeledContent("Master key (optional)") {
-                    KeyField(provider: .litellm, placeholder: "LiteLLM master key")
-                }
-                Button("Use this provider for triage") {
-                    settingsStore.litellmBaseURL = litellmBaseURL
-                    settingsStore.litellmModel = litellmModel
-                    do {
-                        try settingsStore.writeRulesProvider()
-                        savedMessage = "Saved — next run uses LiteLLM"
-                    } catch {
-                        savedMessage = error.localizedDescription
+                Picker("Provider", selection: $selectedProvider) {
+                    ForEach(AIProvider.allCases) { provider in
+                        Text(provider.displayName).tag(provider)
                     }
                 }
-                .controlSize(.small)
-                if let savedMessage {
-                    Text(savedMessage)
+                .onChange(of: selectedProvider) { oldProvider, newProvider in
+                    guard isLoaded else { return }
+                    let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty || trimmed == oldProvider.defaultModel {
+                        model = newProvider.defaultModel
+                    }
+                    saveActiveProvider()
+                }
+
+                LabeledContent("Model") {
+                    TextField(selectedProvider.defaultModel, text: $model)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 280)
+                        .onChange(of: model) { _, _ in
+                            scheduleModelSave()
+                        }
+                        .onSubmit {
+                            saveActiveProvider()
+                        }
+                }
+
+                if (settingsStore.getAPIKey(for: selectedProvider) ?? "").isEmpty {
+                    Label("Add an API key for \(selectedProvider.displayName) below to run triage.", systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(savedMessage.hasPrefix("Saved") ? .green : .red)
+                        .foregroundStyle(.orange)
+                }
+
+                if let saveError {
+                    Text(saveError)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.red)
                 }
             } header: {
-                Text("LiteLLM Proxy (recommended)")
+                Text("Active Model")
             } footer: {
-                Text("LiteLLM routes through your local proxy (Glimmer + OpenRouter fallback chain). The daemon builds its client from the rules file's provider block.")
+                Text("Used for message classification, attachment classification, and reply drafts. Changes save automatically.")
             }
 
             Section {
-                ForEach(directProviders) { provider in
+                ForEach(AIProvider.allCases) { provider in
                     LabeledContent(provider.displayName) {
-                        KeyField(provider: provider, placeholder: "API key")
+                        AutoSaveKeyField(provider: provider)
                     }
                 }
             } header: {
-                Text("Direct API keys")
+                Text("API Keys")
             } footer: {
-                Text("Keys live in macOS Keychain and are never written to disk. Direct providers (Anthropic, OpenAI, Gemini, OpenRouter, TrustedTokens) are for users who want to bypass the local LiteLLM proxy.")
+                Text("API keys are stored securely in macOS Keychain and never written to the rules file.")
             }
         }
         .formStyle(.grouped)
         .onAppear(perform: load)
-    }
-
-    private var directProviders: [AIProvider] {
-        AIProvider.allCases.filter { $0 != .litellm }
+        .onDisappear { saveActiveProviderIfLoaded() }
     }
 
     private func load() {
+        isLoaded = false
         if let rules = RulesStore.shared.load() {
-            litellmBaseURL = rules.provider.baseURL ?? "http://127.0.0.1:4000/v1"
-            litellmModel = rules.provider.model
+            let provider = rules.provider.provider
+            selectedProvider = provider
+            // If migrating from a removed provider (e.g. litellm), keep the model
+            // only if it looks valid for the resolved provider; otherwise use default.
+            let wasRemovedProvider = AIProvider(rawValue: rules.provider.type) == nil
+            if wasRemovedProvider || rules.provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                model = provider.defaultModel
+            } else {
+                model = rules.provider.model
+            }
+        }
+        DispatchQueue.main.async { isLoaded = true }
+    }
+
+    private func scheduleModelSave() {
+        guard isLoaded else { return }
+        debounceTask?.cancel()
+        debounceTask = Task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            saveActiveProvider()
+        }
+    }
+
+    private func saveActiveProviderIfLoaded() {
+        guard isLoaded else { return }
+        debounceTask?.cancel()
+        saveActiveProvider()
+    }
+
+    private func saveActiveProvider() {
+        do {
+            try settingsStore.setProvider(selectedProvider, model: model)
+            saveError = nil
+        } catch {
+            saveError = error.localizedDescription
         }
     }
 }
 
-/// SecureField + "save" for a Keychain-backed provider key.
-private struct KeyField: View {
+/// Auto-saving Keychain-backed API key field.
+private struct AutoSaveKeyField: View {
     let provider: AIProvider
-    let placeholder: String
     @EnvironmentObject var settingsStore: SettingsStore
 
-    @State private var value: String = ""
-    @State private var saved = false
+    @State private var isLoaded = false
+    @State private var value = ""
+    @State private var status: Status = .idle
+    @State private var debounceTask: Task<Void, Never>?
+
+    enum Status: Equatable {
+        case idle, saved, failed
+    }
 
     var body: some View {
         HStack(spacing: 8) {
-            SecureField(placeholder, text: $value)
+            SecureField(provider.apiKeyPlaceholder, text: $value)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: 200)
-            Button(saved ? "✓" : "Save") { save() }
-                .controlSize(.small)
-                .disabled(value.isEmpty)
+                .frame(width: 240)
+                .onChange(of: value) { _, _ in
+                    scheduleSave()
+                }
+                .onSubmit {
+                    saveNow()
+                }
+
+            if !value.isEmpty {
+                Button {
+                    value = ""
+                    saveNow()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear API key")
+            }
+
+            Group {
+                switch status {
+                case .idle:
+                    EmptyView()
+                case .saved:
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                case .failed:
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                }
+            }
+            .frame(width: 16)
         }
-        .onAppear { value = settingsStore.getAPIKey(for: provider) ?? "" }
+        .onAppear {
+            isLoaded = false
+            value = settingsStore.getAPIKey(for: provider) ?? ""
+            DispatchQueue.main.async { isLoaded = true }
+        }
+        .onDisappear {
+            if isLoaded {
+                debounceTask?.cancel()
+                saveNow()
+            }
+        }
     }
 
-    private func save() {
+    private func scheduleSave() {
+        guard isLoaded else { return }
+        debounceTask?.cancel()
+        debounceTask = Task {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            saveNow()
+        }
+    }
+
+    private func saveNow() {
         do {
             try settingsStore.setAPIKey(value, for: provider)
-            saved = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { saved = false }
+            status = .saved
+            let captured = value
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                if value == captured && status == .saved {
+                    status = .idle
+                }
+            }
         } catch {
-            saved = false
+            status = .failed
         }
     }
 }
+
+#if DEBUG
+#Preview("Providers — Configured") {
+    ProviderSettingsView()
+        .environmentObject(SettingsStore.preview(apiKeys: [
+            .openrouter: "sk-or-preview-key",
+            .openai: "sk-preview-key",
+        ]))
+        .frame(width: 760, height: 480)
+}
+
+#Preview("Providers — Missing Key") {
+    ProviderSettingsView()
+        .environmentObject(SettingsStore.preview(apiKeys: [:]))
+        .frame(width: 760, height: 480)
+}
+#endif
