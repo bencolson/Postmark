@@ -30,7 +30,7 @@ SPARKLE_PRIV_KEY ?=
 APPCAST_URL ?= https://bencolson.github.io/Postmark/appcast.xml
 
 .PHONY: build run clean release dmg sign notarize release-dmg publish install uninstall render-icon \
-        appcast setup notary-login version bump-patch bump-minor bump-major \
+        appcast setup notary-login version bump-patch bump-minor bump-major tag \
         release-patch release-minor release-major sparkle-keygen
 
 # Print current marketing version & monotonic build number.
@@ -47,7 +47,21 @@ bump-minor:
 bump-major:
 	@bash scripts/bump-version.sh major
 
-# Bump version, commit Config/Version.xcconfig, and create annotated vX.Y.Z tag.
+# Create annotated tag v$(VERSION) on main (use after merging a version-bumped PR from dev → main).
+tag:
+	@BRANCH="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$BRANCH" != "main" ]; then \
+		echo "❌ Releases must be tagged from main (currently on '$$BRANCH')."; \
+		exit 1; \
+	fi
+	@if [ -n "$$(git status --porcelain --untracked-files=no)" ]; then \
+		echo "❌ Working tree has uncommitted changes."; \
+		exit 1; \
+	fi
+	@git tag -a "v$(VERSION)" -m "Postmark v$(VERSION) (build $(BUILD_NUMBER))"
+	@echo "🏷️  Created tag v$(VERSION) (build $(BUILD_NUMBER)) on main"
+
+# Bump version, commit Config/Version.xcconfig, and create annotated vX.Y.Z tag (main only).
 release-patch:
 	@bash scripts/bump-version.sh patch --tag
 
@@ -209,8 +223,13 @@ release-dmg: notarize
 # push commit/tag → publish GitHub Release (triggers GitHub Pages appcast deploy).
 publish: release-dmg appcast
 	@command -v gh >/dev/null 2>&1 || { echo "❌ gh CLI not installed (brew install gh)"; exit 1; }
+	@BRANCH="$$(git rev-parse --abbrev-ref HEAD)"; \
+	if [ "$$BRANCH" != "main" ]; then \
+		echo "❌ Releases must be published from main (currently on '$$BRANCH')."; \
+		exit 1; \
+	fi
 	@if ! git rev-parse "v$(VERSION)" >/dev/null 2>&1; then \
-		echo "❌ Tag v$(VERSION) not found. Run \`make release-patch\` (or commit & tag v$(VERSION)) first."; \
+		echo "❌ Tag v$(VERSION) not found. Run \`make tag\` or \`make release-patch\` on main first."; \
 		exit 1; \
 	fi
 	@git push origin main --follow-tags

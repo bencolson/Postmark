@@ -30,7 +30,7 @@ Postmark lives quietly in your macOS menu bar and keeps your Apple Mail inbox or
 - **Safe Dry-Run mode** — Test new rules or prompt tweaks under **Settings → Rules** without moving mail, forwarding documents, or marking messages as processed.
 - **Built-in [Silo](https://silo.day) forwarding** — Automatically spots production documents in attachments (and optionally inline HTML call sheets) and forwards them straight to your Silo inbox.
 - **Live Activity log** — Inspect every poll, classification, action, and forward in real time (with an option to open automatically on launch).
-- **Quiet hours & automatic updates** — Pause digest notifications on your own schedule, and stay up to date automatically via Sparkle 2.
+- **Quiet hours & automatic updates** — Pause automatic triage and notifications on your own schedule, and stay up to date automatically via Sparkle 2.
 
 ## Works with [Silo](https://silo.day)
 

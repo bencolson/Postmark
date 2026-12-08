@@ -7,8 +7,8 @@ struct GeneralSettingsView: View {
 
     @State private var isLoaded = false
     @State private var triageEnabled = false
-    @State private var intervalText = "30"
-    @State private var daysWindowText = "7"
+    @State private var intervalText = ""
+    @State private var daysWindowText = ""
     @State private var includeRead = true
     @State private var quietHoursEnabled = false
     @State private var quietStartDate = Self.date(from: "22:00")
@@ -39,7 +39,8 @@ struct GeneralSettingsView: View {
             Section("Polling") {
                 LabeledContent("Poll interval") {
                     HStack(spacing: 6) {
-                        TextField("30", text: $intervalText)
+                        TextField("", text: $intervalText)
+                            .accessibilityLabel("Poll interval in minutes")
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 64)
@@ -56,7 +57,8 @@ struct GeneralSettingsView: View {
 
                 LabeledContent("Lookback window") {
                     HStack(spacing: 6) {
-                        TextField("7", text: $daysWindowText)
+                        TextField("", text: $daysWindowText)
+                            .accessibilityLabel("Lookback window in days")
                             .textFieldStyle(.roundedBorder)
                             .multilineTextAlignment(.trailing)
                             .frame(width: 64)
@@ -79,8 +81,8 @@ struct GeneralSettingsView: View {
                     }
             }
 
-            Section("Notifications") {
-                Toggle("Quiet hours", isOn: $quietHoursEnabled)
+            Section("Quiet Hours") {
+                Toggle("Pause during quiet hours", isOn: $quietHoursEnabled)
                     .toggleStyle(.switch)
                     .onChange(of: quietHoursEnabled) { _, _ in
                         guard isLoaded else { return }
@@ -88,7 +90,7 @@ struct GeneralSettingsView: View {
                     }
 
                 if quietHoursEnabled {
-                    LabeledContent("Schedule") {
+                    LabeledContent("Window") {
                         HStack(spacing: 8) {
                             Text("From")
                                 .foregroundStyle(.secondary)
@@ -111,7 +113,7 @@ struct GeneralSettingsView: View {
                         }
                     }
 
-                    Text("Digest notifications are suppressed during this window.")
+                    Text("Pauses automatic polling and Mail alerts during this window. Manual “Triage Now” still works.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }

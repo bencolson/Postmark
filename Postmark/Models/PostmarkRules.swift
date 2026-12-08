@@ -38,6 +38,26 @@ struct QuietHours: Codable, Equatable {
     var enabled: Bool? = nil
 
     var isEnabled: Bool { enabled ?? true }
+
+    /// True when `date` falls inside this quiet-hours window (supports overnight ranges).
+    func isActive(at date: Date = Date()) -> Bool {
+        guard isEnabled else { return false }
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let now = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+        guard let s = Self.parseMinutes(start), let e = Self.parseMinutes(end) else { return false }
+        if s <= e { return now >= s && now < e }
+        return now >= s || now < e
+    }
+
+    private static func parseMinutes(_ hhmm: String) -> Int? {
+        let parts = hhmm.split(separator: ":")
+        guard parts.count == 2,
+              let h = Int(parts[0]), let m = Int(parts[1]),
+              (0...23).contains(h), (0...59).contains(m) else {
+            return nil
+        }
+        return h * 60 + m
+    }
 }
 
 struct ClassifierConfig: Codable, Equatable {

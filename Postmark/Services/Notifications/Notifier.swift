@@ -1,90 +1,144 @@
 import Foundation
 import UserNotifications
 
-/// Thin wrapper around UNUserNotificationCenter: one authorization request, then
-/// per-run digest + error notifications.
+/// Delivers macOS Notification Center alerts for Postmark errors only.
+/// Sets itself as `UNUserNotificationCenterDelegate` so error banners still
+/// appear when Postmark is frontmost, and clicking an alert opens Activity.
 @MainActor
-final class Notifier {
+final class Notifier: NSObject {
     static let shared = Notifier()
 
-    private var authorized = false
     private var quietHours: QuietHours?
+    private var delegateInstalled = false
+
+    /// Called when the user clicks a Postmark notification in Notification Center.
+    var onOpenActivity: (() -> Void)?
+
+    private override init() {
+        super.init()
+    }
 
     func setQuietHours(_ qh: QuietHours?) {
         quietHours = qh
     }
 
-    /// True when digest notifications should be suppressed right now.
+    /// True when quiet hours are active right now.
     func isQuietNow() -> Bool {
-        guard let qh = quietHours, qh.isEnabled else { return false }
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: Date())
-        let now = (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
-        guard let s = parseMinutes(qh.start), let e = parseMinutes(qh.end) else { return false }
-        if s <= e { return now >= s && now < e }
-        return now >= s || now < e  // overnight window
-    }
-
-    private func parseMinutes(_ hhmm: String) -> Int? {
-        let parts = hhmm.split(separator: ":")
-        guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]), h >= 0, h <= 23, m >= 0, m <= 59 else {
-            return nil
-        }
-        return h * 60 + m
+        quietHours?.isActive() ?? false
     }
 
     func requestAuthorizationIfNeeded() async {
-        guard !authorized else { return }
+        installDelegateIfNeeded()
         let center = UNUserNotificationCenter.current()
-        do {
-            let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
-            authorized = granted
-        } catch {
-            authorized = false
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            do {
+                let granted = try await center.requestAuthorization(options: [.alert, .sound])
+                if !granted {
+                    ActivityLog.shared.record(
+                        "Notifications not granted — enable Postmark in System Settings → Notifications for error alerts",
+                        kind: .app,
+                        level: .debug
+                    )
+                }
+            } catch {
+                ActivityLog.shared.record(
+                    "Notification authorization failed: \(error.localizedDescription)",
+                    kind: .app,
+                    level: .debug
+                )
+            }
+        case .denied:
+            ActivityLog.shared.record(
+                "Notifications denied in System Settings — error banners will not appear",
+                kind: .app,
+                level: .debug
+            )
+        default:
+            break
         }
     }
 
-    func postDigest(_ run: TriageRun) {
-        guard authorized, !isQuietNow() else { return }
-        guard run.processed > 0 || !run.errors.isEmpty else { return }
+    /// Post a macOS Notification Center alert for one or more error messages.
+    func postErrors(_ errors: [String], title: String? = nil) {
+        let nonEmpty = errors
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty else { return }
 
-        let title: String
-        if !run.errors.isEmpty {
-            title = "Postmark: \(run.errors.count) error\(run.errors.count == 1 ? "" : "s")"
-        } else {
-            title = "Postmark: \(run.processed) message\(run.processed == 1 ? "" : "s") triaged"
+        let alertTitle = title ?? (
+            nonEmpty.count == 1
+                ? "Postmark Error"
+                : "Postmark: \(nonEmpty.count) Errors"
+        )
+        let body = nonEmpty.prefix(3).joined(separator: "\n")
+
+        Task { @MainActor in
+            await deliver(title: alertTitle, body: body)
         }
-        let body = digestBody(run)
-        post(title: title, body: body)
     }
 
-    func postErrors(_ errors: [String]) {
-        guard authorized else { return }
-        let title = "Postmark needs attention"
-        let body = errors.prefix(3).joined(separator: "\n")
-        post(title: title, body: body)
+    // MARK: - Delivery
+
+    private func installDelegateIfNeeded() {
+        guard !delegateInstalled else { return }
+        UNUserNotificationCenter.current().delegate = self
+        delegateInstalled = true
     }
 
-    private func digestBody(_ run: TriageRun) -> String {
-        var parts: [String] = []
-        for (cat, count) in run.byCategory.sorted(by: { $0.value > $1.value }) {
-            parts.append("\(count)× \(cat)")
+    private func deliver(title: String, body: String) async {
+        installDelegateIfNeeded()
+        let center = UNUserNotificationCenter.current()
+        var status = await center.notificationSettings().authorizationStatus
+
+        if status == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound])
+            status = await center.notificationSettings().authorizationStatus
         }
-        if run.forwarded > 0 { parts.append("\(run.forwarded) forwarded to Silo") }
-        if run.skipped > 0 { parts.append("\(run.skipped) skipped (cooldown)") }
-        if parts.isEmpty { parts.append("no unread messages") }
-        return parts.joined(separator: " · ")
-    }
 
-    private func post(title: String, body: String) {
+        guard status == .authorized || status == .provisional else {
+            return
+        }
+
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+
         let request = UNNotificationRequest(
             identifier: UUID().uuidString,
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(request)
+        do {
+            try await center.add(request)
+        } catch {
+            ActivityLog.shared.record(
+                "Failed to deliver notification: \(error.localizedDescription)",
+                kind: .app,
+                level: .debug
+            )
+        }
+    }
+}
+
+// MARK: - UNUserNotificationCenterDelegate
+
+extension Notifier: UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        await MainActor.run {
+            self.onOpenActivity?()
+        }
     }
 }

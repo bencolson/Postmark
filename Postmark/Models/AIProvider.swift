@@ -22,12 +22,4 @@ enum AIProvider: String, CaseIterable, Codable, Identifiable {
         case .anthropic:  return "claude-sonnet-4-20250514"
         }
     }
-
-    var apiKeyPlaceholder: String {
-        switch self {
-        case .openrouter: return "sk-or-…"
-        case .openai:     return "sk-…"
-        case .anthropic:  return "sk-ant-…"
-        }
-    }
 }

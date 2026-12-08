@@ -38,7 +38,8 @@ struct SiloSettingsView: View {
             Section {
                 LabeledContent("Delivery address") {
                     HStack(spacing: 8) {
-                        TextField("you@mail.silo.day", text: $deliveryAddress)
+                        TextField("", text: $deliveryAddress)
+                            .accessibilityLabel("Silo delivery address")
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 280)
                             .onChange(of: deliveryAddress) { _, _ in

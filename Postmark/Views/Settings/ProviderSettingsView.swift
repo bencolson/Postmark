@@ -7,7 +7,7 @@ struct ProviderSettingsView: View {
 
     @State private var isLoaded = false
     @State private var selectedProvider: AIProvider = .openrouter
-    @State private var model: String = AIProvider.openrouter.defaultModel
+    @State private var model: String = ""
     @State private var saveError: String?
     @State private var debounceTask: Task<Void, Never>?
 
@@ -19,17 +19,14 @@ struct ProviderSettingsView: View {
                         Text(provider.displayName).tag(provider)
                     }
                 }
-                .onChange(of: selectedProvider) { oldProvider, newProvider in
+                .onChange(of: selectedProvider) { _, _ in
                     guard isLoaded else { return }
-                    let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty || trimmed == oldProvider.defaultModel {
-                        model = newProvider.defaultModel
-                    }
                     saveActiveProvider()
                 }
 
                 LabeledContent("Model") {
-                    TextField(selectedProvider.defaultModel, text: $model)
+                    TextField("", text: $model)
+                        .accessibilityLabel("Model ID")
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 280)
                         .onChange(of: model) { _, _ in
@@ -38,6 +35,12 @@ struct ProviderSettingsView: View {
                         .onSubmit {
                             saveActiveProvider()
                         }
+                }
+
+                if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Label("Enter a model ID for \(selectedProvider.displayName).", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
                 }
 
                 if (settingsStore.getAPIKey(for: selectedProvider) ?? "").isEmpty {
@@ -79,14 +82,8 @@ struct ProviderSettingsView: View {
         if let rules = RulesStore.shared.load() {
             let provider = rules.provider.provider
             selectedProvider = provider
-            // If migrating from a removed provider (e.g. litellm), keep the model
-            // only if it looks valid for the resolved provider; otherwise use default.
             let wasRemovedProvider = AIProvider(rawValue: rules.provider.type) == nil
-            if wasRemovedProvider || rules.provider.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                model = provider.defaultModel
-            } else {
-                model = rules.provider.model
-            }
+            model = wasRemovedProvider ? "" : rules.provider.model
         }
         DispatchQueue.main.async { isLoaded = true }
     }
@@ -133,7 +130,8 @@ private struct AutoSaveKeyField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            SecureField(provider.apiKeyPlaceholder, text: $value)
+            SecureField("", text: $value)
+                .accessibilityLabel("\(provider.displayName) API key")
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 240)
                 .onChange(of: value) { _, _ in
