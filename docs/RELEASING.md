@@ -1,9 +1,13 @@
 # Building, Versioning, and Releasing Postmark
 
-## Branch Strategy
+## Branch Strategy & GitHub Rules
 
-- **`dev`** — Active day-to-day development. All new features, refactors, and fixes land here first.
-- **`main`** — Production release branch. Only receives changes via **Pull Requests from `dev` → `main`**. All tagged releases (`vX.Y.Z`) and Sparkle updates are cut from `main`.
+- **`dev`** — Active day-to-day development. All features, refactors, bug fixes, and version bumps land here first.
+- **`main`** — Production release branch, protected by an active GitHub Repository Ruleset (**Protect main (PRs from dev)**):
+  - **Pull Requests required** (no direct pushes to `main`; `0` approving reviews required so solo `dev` → `main` PRs can be merged immediately).
+  - **Force pushes blocked** (`non_fast_forward`).
+  - **Branch deletion blocked** (`deletion`).
+  - **Annotated `v*` tags** are pushed on `main` after merging a PR to cut a release.
 
 ## Versioning Standard
 
@@ -21,14 +25,14 @@ CURRENT_PROJECT_VERSION = 2
 - **`CURRENT_PROJECT_VERSION`** (`CFBundleVersion`): Monotonically increasing integer (`1`, `2`, `3`, …). Sparkle 2 compares this value (`sparkle:version`) to detect newer builds — it **must** increment on every release.
 - **Git tags:** Annotated tags matching `v<MARKETING_VERSION>` (e.g. `v0.3.1`), created on `main`.
 
-### Version Commands
+### Version & Release Commands
 
-| Command | Effect |
-|---------|--------|
-| `make version` | Show current `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` |
-| `make bump-patch` / `bump-minor` / `bump-major` | Update `Config/Version.xcconfig` locally (great on `dev` before opening a release PR) |
-| `make tag` | Create annotated tag `vX.Y.Z` on `main` (after merging a bumped PR from `dev`) |
-| `make release-patch` / `release-minor` / `release-major` | Bump `Config/Version.xcconfig`, commit, and tag `vX.Y.Z` directly on `main` |
+| Command | Branch | Effect |
+|---------|--------|--------|
+| `make version` | any | Show current `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` |
+| `make bump-patch` / `bump-minor` / `bump-major` | `dev` | Update `Config/Version.xcconfig` (increments SemVer + build number) |
+| `make tag` | `main` | Create annotated tag `vX.Y.Z` on `main` after merging the `dev` → `main` PR |
+| `make publish` | `main` | Build, sign, notarize DMG, sign Sparkle `appcast.xml`, push tag `vX.Y.Z`, and publish GitHub Release |
 
 ## Local Builds
 
@@ -44,11 +48,12 @@ CURRENT_PROJECT_VERSION = 2
 
 Signing and notarization run locally using your macOS Keychain (no Apple certificates or credentials needed in GitHub Secrets).
 
-### One-Time Machine Setup
-1. Run `make setup` and set `SIGNING_IDENTITY` and `TEAM_ID` in `Makefile.local`.
-2. Run `make notary-login` to store your notarytool credentials in Keychain.
-3. Ensure your Sparkle EdDSA key is in Keychain (`make sparkle-keygen`) and its public key is set in `Postmark/App/Info.plist` (`SUPublicEDKey`).
-4. In GitHub **Settings → Pages**, set **Source** to **GitHub Actions**.
+### One-Time Machine & Repo Setup
+1. **Local signing:** Run `make setup` and set `SIGNING_IDENTITY` and `TEAM_ID` in `Makefile.local`.
+2. **Notarization:** Run `make notary-login` to store your `notarytool` credentials in Keychain.
+3. **Sparkle EdDSA key:** Ensure your Sparkle EdDSA key is in Keychain (`make sparkle-keygen`) and its public key is set in `Postmark/App/Info.plist` (`SUPublicEDKey`).
+4. **GitHub Pages:** In GitHub **Settings → Pages**, set **Source** to **GitHub Actions**, and allow `v*` tags in the `github-pages` environment deployment rules.
+5. **Branch protection:** `main` uses the **Protect main (PRs from dev)** repository ruleset (PRs required, no force pushes, no deletion).
 
 ### Release Steps
 1. On **`dev`**, bump the version in `Config/Version.xcconfig` and push:
@@ -58,12 +63,18 @@ Signing and notarization run locally using your macOS Keychain (no Apple certifi
    git commit -m "chore: bump version to $(sed -n 's/^MARKETING_VERSION = //p' Config/Version.xcconfig)"
    git push origin dev
    ```
-2. Open and merge a **Pull Request from `dev` → `main`**.
-3. Switch to **`main`**, pull, tag, and publish:
+2. Open and merge a **Pull Request from `dev` → `main`**:
+   ```bash
+   gh pr create --base main --head dev --fill
+   ```
+3. Switch to **`main`**, pull the merged PR, tag, and publish:
    ```bash
    git checkout main && git pull
    make tag
    make publish
    ```
-   *(If you prefer bumping directly on `main` instead of in the PR, run `make release-patch && make publish` on `main`.)*
-4. `.github/workflows/pages.yml` automatically deploys `appcast.xml` from the published GitHub Release to `https://bencolson.github.io/Postmark/appcast.xml` (~15 seconds on `ubuntu-latest`).
+4. `.github/workflows/pages.yml` automatically deploys the signed `appcast.xml` from the published GitHub Release to `https://bencolson.github.io/Postmark/appcast.xml` (~15 seconds on `ubuntu-latest`).
+5. Switch back to **`dev`** (and sync with `main` if needed) for ongoing work:
+   ```bash
+   git checkout dev
+   ```

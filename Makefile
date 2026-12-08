@@ -229,10 +229,10 @@ publish: release-dmg appcast
 		exit 1; \
 	fi
 	@if ! git rev-parse "v$(VERSION)" >/dev/null 2>&1; then \
-		echo "❌ Tag v$(VERSION) not found. Run \`make tag\` or \`make release-patch\` on main first."; \
+		echo "❌ Tag v$(VERSION) not found. Run \`make tag\` on main first."; \
 		exit 1; \
 	fi
-	@git push origin main --follow-tags
+	@git push origin "v$(VERSION)"
 	@if gh release view "v$(VERSION)" >/dev/null 2>&1; then \
 		gh release upload "v$(VERSION)" "$(BUILD_DIR)/$(BUNDLE_NAME).dmg" "$(BUILD_DIR)/appcast.xml" --clobber; \
 	else \

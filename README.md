@@ -90,8 +90,9 @@ Open `Postmark.xcodeproj` in Xcode to build, run, or inspect SwiftUI Previews di
 | `make sign` | Developer ID–signed build (requires `Makefile.local`) |
 | `make release-dmg` | Signed, notarized, stapled `build/Postmark.dmg` |
 | `make version` | Show current version & build number from `Config/Version.xcconfig` |
-| `make release-patch` / `release-minor` / `release-major` | Bump `Config/Version.xcconfig`, commit, and tag `vX.Y.Z` |
-| `make publish` | Sign & notarize locally, sign Sparkle appcast, and publish GitHub Release |
+| `make bump-patch` / `bump-minor` / `bump-major` | Bump `Config/Version.xcconfig` on `dev` before opening a PR to `main` |
+| `make tag` | Tag `vX.Y.Z` on `main` after merging a `dev` → `main` PR |
+| `make publish` | Sign & notarize locally, sign Sparkle appcast, push tag, and publish GitHub Release |
 | `make clean` | Remove build artifacts |
 
 See [docs/RELEASING.md](docs/RELEASING.md) for the versioning, signing, and Sparkle 2 release workflow.
