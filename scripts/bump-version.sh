@@ -64,6 +64,11 @@ esac
 NEW_BUILD="$((CURRENT_BUILD + 1))"
 
 if [ "$DO_TAG" -eq 1 ]; then
+    BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)"
+    if [ "$BRANCH" != "main" ]; then
+        echo "❌ Releases must be tagged from main (currently on '$BRANCH'). Merge a PR from dev → main first." >&2
+        exit 1
+    fi
     if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
         echo "❌ Working tree has uncommitted changes — commit or stash before tagging a release." >&2
         exit 1

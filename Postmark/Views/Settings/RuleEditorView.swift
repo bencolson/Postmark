@@ -330,7 +330,7 @@ struct RuleEditorView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 90, alignment: .leading)
 
-                    TextField("Display name", text: Binding(
+                    TextField("", text: Binding(
                         get: { rules?.rules[safe: index]?.label ?? "" },
                         set: { newValue in
                             guard rules?.rules.indices.contains(index) == true else { return }
@@ -338,6 +338,7 @@ struct RuleEditorView: View {
                             scheduleSave()
                         }
                     ))
+                    .accessibilityLabel("Category label")
                     .textFieldStyle(.roundedBorder)
                 }
 
@@ -347,7 +348,7 @@ struct RuleEditorView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 90, alignment: .leading)
 
-                    TextField("e.g. receipt", text: Binding(
+                    TextField("", text: Binding(
                         get: { rules?.rules[safe: index]?.id ?? "" },
                         set: { newValue in
                             guard rules?.rules.indices.contains(index) == true else { return }
@@ -355,6 +356,7 @@ struct RuleEditorView: View {
                             scheduleSave()
                         }
                     ))
+                    .accessibilityLabel("Category ID")
                     .font(.system(size: 12, design: .monospaced))
                     .textFieldStyle(.roundedBorder)
                 }
@@ -403,9 +405,12 @@ struct RuleEditorView: View {
 
             if moveMode {
                 HStack(spacing: 8) {
-                    Image(systemName: "tray")
+                    Text("Mailbox")
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    TextField("Mailbox name (e.g. Receipts & Bookkeeping)", text: $moveMailboxText)
+                        .frame(width: 68, alignment: .leading)
+                    TextField("", text: $moveMailboxText)
+                        .accessibilityLabel("Destination mailbox")
                         .textFieldStyle(.roundedBorder)
                         .onChange(of: moveMailboxText) { _, newValue in
                             guard !isSyncingInspector else { return }
@@ -503,9 +508,12 @@ struct RuleEditorView: View {
 
                     if forwardEnabled {
                         HStack(spacing: 8) {
-                            Image(systemName: "paperplane")
+                            Text("Forward to")
+                                .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("recipient@example.com", text: $forwardAddressText)
+                                .frame(width: 68, alignment: .leading)
+                            TextField("", text: $forwardAddressText)
+                                .accessibilityLabel("Forward email address")
                                 .textFieldStyle(.roundedBorder)
                                 .onChange(of: forwardAddressText) { _, newValue in
                                     guard !isSyncingInspector else { return }

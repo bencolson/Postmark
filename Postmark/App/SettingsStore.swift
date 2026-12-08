@@ -146,7 +146,7 @@ final class SettingsStore: ObservableObject {
         let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         rules.provider = ProviderSpec(
             type: provider.rawValue,
-            model: trimmedModel.isEmpty ? provider.defaultModel : trimmedModel,
+            model: trimmedModel,
             baseURL: nil
         )
         try RulesStore.shared.save(rules: rules)

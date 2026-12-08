@@ -30,7 +30,7 @@ Postmark lives quietly in your macOS menu bar and keeps your Apple Mail inbox or
 - **Safe Dry-Run mode** — Test new rules or prompt tweaks under **Settings → Rules** without moving mail, forwarding documents, or marking messages as processed.
 - **Built-in [Silo](https://silo.day) forwarding** — Automatically spots production documents in attachments (and optionally inline HTML call sheets) and forwards them straight to your Silo inbox.
 - **Live Activity log** — Inspect every poll, classification, action, and forward in real time (with an option to open automatically on launch).
-- **Quiet hours & automatic updates** — Pause digest notifications on your own schedule, and stay up to date automatically via Sparkle 2.
+- **Quiet hours & automatic updates** — Pause automatic triage and notifications on your own schedule, and stay up to date automatically via Sparkle 2.
 
 ## Works with [Silo](https://silo.day)
 
@@ -90,8 +90,9 @@ Open `Postmark.xcodeproj` in Xcode to build, run, or inspect SwiftUI Previews di
 | `make sign` | Developer ID–signed build (requires `Makefile.local`) |
 | `make release-dmg` | Signed, notarized, stapled `build/Postmark.dmg` |
 | `make version` | Show current version & build number from `Config/Version.xcconfig` |
-| `make release-patch` / `release-minor` / `release-major` | Bump `Config/Version.xcconfig`, commit, and tag `vX.Y.Z` |
-| `make publish` | Sign & notarize locally, sign Sparkle appcast, and publish GitHub Release |
+| `make bump-patch` / `bump-minor` / `bump-major` | Bump `Config/Version.xcconfig` on `dev` before opening a PR to `main` |
+| `make tag` | Tag `vX.Y.Z` on `main` after merging a `dev` → `main` PR |
+| `make publish` | Sign & notarize locally, sign Sparkle appcast, push tag, and publish GitHub Release |
 | `make clean` | Remove build artifacts |
 
 See [docs/RELEASING.md](docs/RELEASING.md) for the versioning, signing, and Sparkle 2 release workflow.

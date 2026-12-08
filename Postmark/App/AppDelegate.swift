@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openActivity()
         }
 
+        Notifier.shared.onOpenActivity = { [weak self] in
+            self?.openActivity()
+        }
         Task {
             await Notifier.shared.requestAuthorizationIfNeeded()
         }
@@ -278,6 +281,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                if RulesStore.shared.load()?.polling.quietHours?.isActive() == true {
+                    ActivityLog.shared.record("Scheduled poll skipped — quiet hours active", kind: .app, level: .debug)
+                    return
+                }
                 self.isBusy = true
                 self.refreshIcon()
                 await self.triage.run(scheduled: true)
@@ -336,7 +343,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow = window
-        ActivityLog.shared.record("Settings window opened", kind: .app, level: .debug)
     }
 
     // MARK: - Activity window
@@ -367,7 +373,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         activityWindow = window
-        ActivityLog.shared.record("Activity window opened", kind: .app, level: .debug)
     }
 }
 
@@ -379,10 +384,8 @@ extension AppDelegate: NSWindowDelegate {
         Task { @MainActor in
             switch window {
             case settingsWindow:
-                ActivityLog.shared.record("Settings window closed", kind: .app, level: .debug)
                 settingsWindow = nil
             case activityWindow:
-                ActivityLog.shared.record("Activity window closed", kind: .app, level: .debug)
                 activityWindow = nil
             default:
                 break

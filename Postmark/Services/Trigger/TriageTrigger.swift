@@ -93,10 +93,14 @@ final class TriageTrigger {
 
     private func scheduleRun() {
         // Polling off means automatic triage is paused: a MailKit signal must
-        // not start a run either. Only manual "Triage Now" runs then.
-        // Read live so a toggle is honoured on the next signal.
-        guard RulesStore.shared.load()?.polling.enabled == true else {
+        // not start a run either. Quiet hours also pause all automatic runs.
+        // Read live so changes are honoured on the next signal.
+        guard let rules = RulesStore.shared.load(), rules.polling.enabled else {
             ActivityLog.shared.record("MailKit signal ignored — automatic triage paused", kind: .app, level: .debug)
+            return
+        }
+        if rules.polling.quietHours?.isActive() == true {
+            ActivityLog.shared.record("MailKit signal ignored — quiet hours active", kind: .app, level: .debug)
             return
         }
 

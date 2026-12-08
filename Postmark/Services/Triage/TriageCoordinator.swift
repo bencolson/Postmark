@@ -34,6 +34,11 @@ final class TriageCoordinator {
         }
         Notifier.shared.setQuietHours(rules.polling.quietHours)
 
+        if scheduled, rules.polling.quietHours?.isActive() == true {
+            ActivityLog.shared.record("Scheduled poll skipped — quiet hours active", kind: .app, level: .debug)
+            return
+        }
+
         let dryRun = rules.isDryRun
         let actingEnabled = !dryRun
         ActivityLog.shared.record(
@@ -310,10 +315,9 @@ final class TriageCoordinator {
             errors: errors,
             results: results
         )
-        // Only notify for live runs and manual Triage Now. Scheduled dry-run
-        // polls stay quiet — the activity window is their record.
-        if actingEnabled || !scheduled {
-            Notifier.shared.postDigest(run)
+        // Only alert Notification Center when a run encounters errors.
+        if !run.errors.isEmpty {
+            Notifier.shared.postErrors(run.errors)
         }
         onRun?(run)
     }
