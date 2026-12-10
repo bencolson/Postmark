@@ -29,13 +29,15 @@ final class OpenAIClient: AIClient {
                     request.httpMethod = "POST"
                     if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
                     request.setValue("application/json", forHTTPHeaderField: "content-type")
+                    var messages: [[String: Any]] = []
+                    if !systemPrompt.isEmpty {
+                        messages.append(["role": "system", "content": systemPrompt])
+                    }
+                    messages.append(["role": "user", "content": userMessage])
                     let body: [String: Any] = [
                         "model": model,
                         "stream": true,
-                        "messages": [
-                            ["role": "system", "content": systemPrompt],
-                            ["role": "user", "content": userMessage],
-                        ],
+                        "messages": messages,
                     ]
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

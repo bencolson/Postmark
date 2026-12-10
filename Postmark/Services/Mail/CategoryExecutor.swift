@@ -85,12 +85,21 @@ final class CategoryExecutor {
 
     private func draftReply(message: MailMessage, using client: AIClient, prompt: String, errors: inout [String]) async {
         let bodyExcerpt = String(message.body.prefix(500))
-        // n8n's AI Agent sends the *entire* prompt+tended message as one block.
-        // `draftPrompt` is that prompt with a {{body}} slot; substitute and send
-        // as a single user message (empty system prompt, matching n8n).
-        let userMessage = prompt.replacingOccurrences(of: "{{body}}", with: bodyExcerpt)
+        let prepared = PromptGuard.prepare(
+            instructions: prompt,
+            taskHeader: "Draft a reply to the incoming email below.",
+            untrustedFields: [
+                ("Subject", message.subject),
+                ("From Name", message.fromName),
+                ("From Email", message.fromEmail),
+                ("Body", bodyExcerpt),
+            ]
+        )
         do {
-            let raw = try await client.complete(systemPrompt: "", userMessage: userMessage)
+            let raw = try await client.complete(
+                systemPrompt: prepared.systemPrompt,
+                userMessage: prepared.userMessage
+            )
             let reply = extractSuggestedReply(raw) ?? raw
             let subject = message.subject.hasPrefix("Re: ") || message.subject.uppercased().hasPrefix("RE:")
                 ? message.subject
