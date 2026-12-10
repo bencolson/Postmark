@@ -90,6 +90,18 @@ final class TriageCoordinatorTests: XCTestCase {
         XCTAssertEqual(fwd.attachedFiles, ["Call Sheet D1.pdf"])
     }
 
+    func testEncodedFilenameIsDecodedForClassifierAndSilo() async throws {
+        // Outlook/Gmail send non-ASCII names as RFC 2047 encoded-words.
+        let client = model(attachments: #"[{"filename":"Call Sheet — Día 1.pdf","category":"Call Sheets"}]"#)
+        let h = try TriageHarness(rules: Fixtures.rules(), client: client)
+        h.deliver(id: "<enc@x>", subject: "[other] Call sheet", source: MIME.message(attachments: [
+            .init(filename: "=?utf-8?B?\(Data("Call Sheet — Día 1.pdf".utf8).base64EncodedString())?="),
+        ]))
+        await h.run()
+        XCTAssertTrue(client.requests(.attachments).first?.userMessage.contains(#"filename: "Call Sheet — Día 1.pdf""#) ?? false)
+        XCTAssertEqual(h.mail.calls("forward_attachments").first?.attachedFiles, ["Call Sheet — Día 1.pdf"])
+    }
+
     func testPerRunCapLimitsForwards() async throws {
         let h = try TriageHarness(
             rules: Fixtures.rules { Fixtures.setForward(&$0, "maxForwardsPerRun", 2) },

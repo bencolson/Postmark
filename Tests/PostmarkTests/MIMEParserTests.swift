@@ -79,25 +79,88 @@ final class MIMEParserTests: XCTestCase {
         XCTAssertEqual(MIMEParser.headerFlags(source: ""), .none)
     }
 
-    // MARK: - Known gaps (documented; flip to passing when fixed)
+    // MARK: - Filenames (RFC 2047 encoded-words, RFC 2231 parameters)
 
-    func testKnownGap_EncodedWordFilenamesAreNotDecoded() {
-        let source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=\"=?utf-8?B?Q2FsbCBTaGVldC5wZGY=?=\"\r\n\r\nx\r\n--b--\r\n"
-        XCTExpectFailure("RFC 2047 encoded-word filenames are passed through undecoded")
-        XCTAssertEqual(MIMEParser.parse(source: source).first?.name, "Call Sheet.pdf")
+    private func attachmentNames(disposition: String, contentType: String = "application/pdf") -> [String] {
+        let source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: \(contentType)\r\nContent-Disposition: \(disposition)\r\n\r\nx\r\n--b--\r\n"
+        return MIMEParser.parse(source: source).map(\.name)
     }
 
-    func testKnownGap_DeclaredCharsetIgnored() {
-        // "Café" in windows-1252 is 43 61 66 E9.
-        let source = "Content-Type: text/plain; charset=windows-1252\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nCaf=E9 =80"
-        XCTExpectFailure("charset= is ignored; bytes fall back to UTF-8 then Latin-1, so € (0x80) is lost")
-        XCTAssertEqual(MIMEParser.body(source: source).plain, "Café €")
+    func testEncodedWordFilenames() {
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?B?Q2FsbCBTaGVldC5wZGY=?=""#), ["Call Sheet.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?UTF-8?Q?Fiche_d=C3=A9part.pdf?=""#), ["Fiche départ.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?iso-8859-1?Q?R=E9sum=E9.pdf?=""#), ["Résumé.pdf"])
+        // Outlook splits long names into adjacent words; the space between them is dropped.
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?B?Q2FsbCBT?= =?utf-8?B?aGVldC5wZGY=?=""#), ["Call Sheet.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="Day 1 =?utf-8?Q?=E2=80=94?= Call.pdf""#), ["Day 1 — Call.pdf"])
     }
 
-    func testKnownGap_NamedTextAttachmentBecomesBody() {
+    func testEncodedWordInContentTypeName() {
+        let names = attachmentNames(disposition: "attachment", contentType: #"application/pdf; name="=?utf-8?B?TW92ZW1lbnQgT3JkZXIucGRm?=""#)
+        XCTAssertEqual(names, ["Movement Order.pdf"])
+    }
+
+    func testMalformedEncodedWordsAreLeftAlone() {
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?x-unknown?B?Zm9v?=.pdf""#), ["=?x-unknown?B?Zm9v?=.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="a =? b.pdf""#), ["a =? b.pdf"])
+    }
+
+    func testRFC2231Filenames() {
+        XCTAssertEqual(attachmentNames(disposition: "attachment; filename*=utf-8''Call%20Sheet%20%E2%80%94%20Day%201.pdf"), ["Call Sheet — Day 1.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: "attachment; filename*=iso-8859-1'fr'R%E9sum%E9.pdf"), ["Résumé.pdf"])
+        // Encoded continuations: the charset is declared once, on segment 0.
+        XCTAssertEqual(attachmentNames(disposition: "attachment;\r\n filename*0*=utf-8''Fiche%20d%C3;\r\n filename*1*=%A9part.pdf"), ["Fiche départ.pdf"])
+        // Plain continuations, given out of order.
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename*1="Sheet.pdf"; filename*0="Call ""#), ["Call Sheet.pdf"])
+        // The extended form wins over a plain fallback.
+        XCTAssertEqual(attachmentNames(disposition: "attachment; filename=\"fallback.pdf\"; filename*=utf-8''real%20name.pdf"), ["real name.pdf"])
+    }
+
+    // MARK: - Charsets
+
+    func testDeclaredCharsetAppliesToTransferEncodedText() {
+        // "Café €" in windows-1252 is 43 61 66 E9 20 80.
+        let qp = "Content-Type: text/plain; charset=windows-1252\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nCaf=E9 =80"
+        XCTAssertEqual(MIMEParser.body(source: qp).plain, "Café €")
+
+        let latin1 = Data([0x53, 0x63, 0x68, 0xF6, 0x6E]).base64EncodedString() // "Schön"
+        let b64 = "Content-Type: text/plain; charset=\"ISO-8859-1\"\r\nContent-Transfer-Encoding: base64\r\n\r\n\(latin1)"
+        XCTAssertEqual(MIMEParser.body(source: b64).plain, "Schön")
+
+        let sjis = "Content-Type: text/html; charset=shift_jis\r\nContent-Transfer-Encoding: base64\r\n\r\n\(Data([0x93, 0xFA, 0x96, 0x7B]).base64EncodedString())"
+        XCTAssertEqual(MIMEParser.body(source: sjis).html, "日本")
+    }
+
+    func testEightBitTextIsNotDecodedTwice() {
+        // Mail hands us the source as already-decoded text, so an 8bit part's
+        // declared charset must not be applied again.
+        let source = "Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: 8bit\r\n\r\nSchön — ok"
+        XCTAssertEqual(MIMEParser.body(source: source).plain, "Schön — ok")
+    }
+
+    func testUnknownOrWrongCharsetFallsBack() {
+        let unknown = "Content-Type: text/plain; charset=x-made-up\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nCaf=C3=A9"
+        XCTAssertEqual(MIMEParser.body(source: unknown).plain, "Café", "unknown charset falls back to UTF-8")
+        let undeclared = "Content-Type: text/plain\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPrice =80 5"
+        XCTAssertEqual(MIMEParser.body(source: undeclared).plain, "Price € 5", "undeclared legacy bytes decode as Windows-1252")
+    }
+
+    // MARK: - Attached text files
+
+    func testNamedTextAttachmentIsNotTheBody() {
         let source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; name=\"notes.txt\"\r\nContent-Disposition: attachment; filename=\"notes.txt\"\r\n\r\nATTACHMENT TEXT\r\n--b\r\nContent-Type: text/plain\r\n\r\nREAL BODY\r\n--b--\r\n"
-        XCTExpectFailure("a text/plain attachment before the real body is taken as the body")
         XCTAssertEqual(MIMEParser.body(source: source).plain?.trimmingCharacters(in: .whitespacesAndNewlines), "REAL BODY")
+        XCTAssertEqual(MIMEParser.parse(source: source).map(\.name), ["notes.txt"], "still forwarded as an attachment")
+    }
+
+    func testAttachmentDispositionWithoutFilenameIsNotTheBody() {
+        let source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/html\r\nContent-Disposition: attachment\r\n\r\n<p>file</p>\r\n--b\r\nContent-Type: text/html\r\n\r\n<p>body</p>\r\n--b--\r\n"
+        XCTAssertEqual(MIMEParser.body(source: source).html?.trimmingCharacters(in: .whitespacesAndNewlines), "<p>body</p>")
+    }
+
+    func testInlineTextWithFilenameStaysTheBody() {
+        let source = "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\nContent-Disposition: inline; filename=\"message.txt\"\r\n\r\nInline body\r\n--b--\r\n"
+        XCTAssertEqual(MIMEParser.body(source: source).plain?.trimmingCharacters(in: .whitespacesAndNewlines), "Inline body")
     }
 }
 
