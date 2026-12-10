@@ -57,7 +57,7 @@ enum BodyPDFRenderer {
     static let allowedCIDImageMIMEs: Set<String> = [
         "image/png",
         "image/jpeg",
-        "image/jpg",
+        "image/jpg", // non-standard, but common in real-world mail
         "image/gif",
         "image/webp",
     ]
@@ -106,7 +106,14 @@ enum BodyPDFRenderer {
             configuration: configuration
         )
         webView.navigationDelegate = navDelegate
-        defer { webView.navigationDelegate = nil }
+        // `navigationDelegate` is weak and nothing below reads `navDelegate`, so
+        // without this the optimizer may release it right after assignment and
+        // navigations would go unpoliced. Referencing it in the `defer` pins its
+        // lifetime to the end of the render.
+        defer {
+            webView.navigationDelegate = nil
+            withExtendedLifetime(navDelegate) {}
+        }
 
         webView.loadHTMLString(document, baseURL: nil)
 
@@ -228,7 +235,12 @@ enum BodyPDFRenderer {
             copy.insert(contentsOf: offlineCSPMeta, at: headRange.upperBound)
             return copy
         }
-        return "<head>\(offlineCSPMeta)</head>\(html)"
+        if let htmlRange = html.range(of: "<html\\b[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            var copy = html
+            copy.insert(contentsOf: "<head>\(offlineCSPMeta)</head>", at: htmlRange.upperBound)
+            return copy
+        }
+        return "<html><head>\(offlineCSPMeta)</head><body>\(html)</body></html>"
     }
 
     /// Resolve `cid:` URLs (`src="cid:x"`, `url('cid:x')`, bare `cid:x`) to
