@@ -52,6 +52,38 @@ enum BodyPDFRenderer {
         }
     }
 
+    /// Safe image MIME types allowed when inlining `cid:` parts as `data:` URIs.
+    /// Excludes active/scriptable types like `text/html` and `image/svg+xml`.
+    static let allowedCIDImageMIMEs: Set<String> = [
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/gif",
+        "image/webp",
+    ]
+
+    /// Strict CSP injected into rendered HTML so WebKit enforces offline-only
+    /// rendering alongside the content-blocker rule list and navigation delegate.
+    private static let offlineCSPMeta = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline' data:; font-src data:;">"#
+
+    /// WebKit content blocker blocking every external/local network or file load.
+    /// Note: WebKit content-blocker url-filter regexes do not support `|` disjunctions,
+    /// so each scheme is listed as its own rule.
+    private static let offlineRuleListIdentifier = "ltd.colson.postmark.offline-pdf-render.v1"
+    private static let offlineRuleListJSON = """
+    [
+      { "trigger": { "url-filter": "^http:" },  "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^https:" }, "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^ws:" },    "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^wss:" },   "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^ftp:" },   "action": { "type": "block" } },
+      { "trigger": { "url-filter": "^file:" },  "action": { "type": "block" } }
+    ]
+    """
+
+    @MainActor
+    private static var cachedOfflineRuleList: WKContentRuleList?
+
     /// Render the message body to PDF bytes. Throws `Error` on any failure —
     /// the caller decides how to degrade (forwards the real attachments either
     /// way).
@@ -61,24 +93,29 @@ enum BodyPDFRenderer {
         guard let document = htmlDocument(for: body) else { throw Error.emptyBody }
         if document.utf8.count > maxHTMLBytes { throw Error.tooLarge(document.utf8.count) }
 
+        let ruleList = try await offlineRuleList()
+
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.add(ruleList)
 
+        let navDelegate = OfflineNavigationDelegate()
         let webView = WKWebView(
             frame: CGRect(x: 0, y: 0, width: viewportWidth, height: viewportHeight),
             configuration: configuration
         )
+        webView.navigationDelegate = navDelegate
+        defer { webView.navigationDelegate = nil }
+
         webView.loadHTMLString(document, baseURL: nil)
 
         // One budget covers the whole render, load and generation alike, so a
         // wedged pagination cannot run forever on the main actor.
         let deadline = Date().addingTimeInterval(renderTimeout)
 
-        // Poll until the main-frame load settles rather than hooking
-        // WKNavigationDelegate: property polling is the documented Swift-facing
-        // surface, immune to C++ interop naming drift. Yields between polls so
-        // the main actor keeps servicing the WebKit callbacks that advance the
+        // Poll until the main-frame load settles. Yields between polls so the
+        // main actor keeps servicing the WebKit callbacks that advance the
         // load state.
         while webView.isLoading {
             if Date() > deadline {
@@ -118,35 +155,94 @@ enum BodyPDFRenderer {
         }
     }
 
+    @MainActor
+    private static func offlineRuleList() async throws -> WKContentRuleList {
+        if let cached = cachedOfflineRuleList {
+            return cached
+        }
+        let compiled: WKContentRuleList = try await withCheckedThrowingContinuation { continuation in
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: offlineRuleListIdentifier,
+                encodedContentRuleList: offlineRuleListJSON
+            ) { ruleList, error in
+                if let ruleList {
+                    continuation.resume(returning: ruleList)
+                } else {
+                    let detail = error?.localizedDescription ?? "unknown content blocker error"
+                    continuation.resume(throwing: Error.generation("offline content blocker failed: \(detail)"))
+                }
+            }
+        }
+        cachedOfflineRuleList = compiled
+        return compiled
+    }
+
+    /// Blocks every navigation except the initial main-frame `about:blank` load
+    /// initiated by `loadHTMLString(_:baseURL: nil)`. Prevents `<meta http-equiv="refresh">`,
+    /// subframe/iframe loads, and custom URL scheme navigations.
+    private final class OfflineNavigationDelegate: NSObject, WKNavigationDelegate {
+        private var allowedInitialLoad = false
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? false
+            let scheme = navigationAction.request.url?.scheme?.lowercased()
+            let isAboutBlank = (scheme == nil || scheme == "about")
+            if !allowedInitialLoad && isMainFrame && navigationAction.navigationType == .other && isAboutBlank {
+                allowedInitialLoad = true
+                decisionHandler(.allow)
+                return
+            }
+            decisionHandler(.cancel)
+        }
+    }
+
     // MARK: - HTML assembly
 
     /// The HTML to hand to WebKit: the message's own HTML when present (with
-    /// `cid:` image references inlined as data URIs), else the plain-text body
-    /// wrapped in a minimal template.
-    private static func htmlDocument(for body: MIMEParser.MessageBody) -> String? {
+    /// `cid:` image references inlined as data URIs and an offline CSP injected),
+    /// else the plain-text body wrapped in a minimal template.
+    static func htmlDocument(for body: MIMEParser.MessageBody) -> String? {
         if let html = body.html, !html.isEmpty {
-            return withResolvedCIDReferences(html, cidParts: body.cidParts)
+            let resolved = withResolvedCIDReferences(html, cidParts: body.cidParts)
+            return injectOfflineCSP(into: resolved)
         }
         guard let plain = body.plain, !plain.isEmpty else { return nil }
         return """
-        <html><head><meta charset="utf-8"></head><body>\
+        <html><head><meta charset="utf-8">\(offlineCSPMeta)</head><body>\
         <pre style="font-family:-apple-system,system-ui,sans-serif; white-space:pre-wrap; word-wrap:break-word">\
         \(htmlEscape(plain))\
         </pre></body></html>
         """
     }
 
+    /// Inject the offline CSP `<meta>` immediately after `<head...>` when present,
+    /// or prepend a `<head>` block otherwise. CSP intersects multiple policies, so
+    /// an email's own `<meta>` tag can never weaken this policy.
+    private static func injectOfflineCSP(into html: String) -> String {
+        if let headRange = html.range(of: "<head\\b[^>]*>", options: [.regularExpression, .caseInsensitive]) {
+            var copy = html
+            copy.insert(contentsOf: offlineCSPMeta, at: headRange.upperBound)
+            return copy
+        }
+        return "<head>\(offlineCSPMeta)</head>\(html)"
+    }
+
     /// Resolve `cid:` URLs (`src="cid:x"`, `url('cid:x')`, bare `cid:x`) to
-    /// inline `data:` URIs from the parts carried in the source. Unknown IDs
+    /// inline `data:` URIs from the parts carried in the source. Only safe
+    /// raster image MIME types are inlined; unknown IDs or unsafe MIME types
     /// are left untouched — the reference degrades to a broken-image icon,
-    /// never a crash.
-    private static func withResolvedCIDReferences(_ html: String, cidParts: [String: (mime: String, data: Data)]) -> String {
+    /// never script/HTML injection or a crash.
+    static func withResolvedCIDReferences(_ html: String, cidParts: [String: (mime: String, data: Data)]) -> String {
         var result = ""
         var searchStart = html.startIndex
         while let found = html.range(of: "cid:", options: .caseInsensitive, range: searchStart..<html.endIndex, locale: nil) {
             result += html[searchStart..<found.lowerBound]
 
-            var tokenStart = found.upperBound
+            let tokenStart = found.upperBound
             var tokenEnd = tokenStart
             while tokenEnd < html.endIndex {
                 let ch = html[tokenEnd]
@@ -161,8 +257,9 @@ enum BodyPDFRenderer {
                 // scan cannot re-find it.
                 result += "cid:"
                 searchStart = found.upperBound
-            } else if let part = cidParts[cid] ?? cidParts[cid.lowercased()] {
-                result += "data:\(part.mime);base64," + part.data.base64EncodedString()
+            } else if let part = cidParts[cid] ?? cidParts[cid.lowercased()],
+                      let safeMIME = sanitizedCIDMIME(part.mime) {
+                result += "data:\(safeMIME);base64," + part.data.base64EncodedString()
                 searchStart = tokenEnd
             } else {
                 result += "cid:" + cid
@@ -171,6 +268,11 @@ enum BodyPDFRenderer {
         }
         result += html[searchStart...]
         return result
+    }
+
+    private static func sanitizedCIDMIME(_ raw: String) -> String? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allowedCIDImageMIMEs.contains(normalized) ? normalized : nil
     }
 
     private static func htmlEscape(_ s: String) -> String {
