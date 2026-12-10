@@ -29,7 +29,7 @@ KEYCHAIN_PROFILE ?= PostmarkNotary
 SPARKLE_PRIV_KEY ?=
 APPCAST_URL ?= https://bencolson.github.io/Postmark/appcast.xml
 
-.PHONY: build run clean release dmg sign notarize release-dmg publish install uninstall render-icon \
+.PHONY: build test run clean release dmg sign notarize release-dmg publish install uninstall render-icon \
         appcast setup notary-login version bump-patch bump-minor bump-major tag \
         release-patch release-minor release-major sparkle-keygen
 
@@ -103,6 +103,10 @@ appcast:
 # (including Sparkle.framework + Info.plist), swaps the MailKit appex binary
 # with the bare-swiftc build, re-signs inside-out, and keeps a single appex
 # registered with PlugInKit.
+# Unit tests (SwiftPM test target: parsers, sanitizers, prompt guard, forward budget).
+test:
+	swift test
+
 build: render-icon
 	xcodebuild -project $(BUNDLE_NAME).xcodeproj \
 		-scheme $(BUNDLE_NAME) \

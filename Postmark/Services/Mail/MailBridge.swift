@@ -148,14 +148,22 @@ final class MailBridge {
         try await resolveMessage(for: messageID).attachments
     }
 
-    /// One `source of m` fetch, two results: the attachment list (as
-    /// `resolveAttachments`) plus the parsed MessageBody (for body→PDF
-    /// rendering on forward). The source can be ~1.8 MB, so callers must never
-    /// fetch it twice for the same message. An empty source (message not found)
-    /// yields empty attachments and an empty body.
-    static func resolveMessage(for messageID: String) async throws -> (attachments: [MailAttachment], body: MIMEParser.MessageBody) {
+    /// One `source of m` fetch, three results: the attachment list, the parsed
+    /// MessageBody (for body→PDF rendering on forward), and top-level RFC822
+    /// header flags (for bulk/auto-submitted forwarding guardrails). The source
+    /// can be ~1.8 MB, so callers must never fetch it twice for the same
+    /// message. An empty source yields empty attachments, empty body, and no flags.
+    static func resolveMessage(for messageID: String) async throws -> (
+        attachments: [MailAttachment],
+        body: MIMEParser.MessageBody,
+        headerFlags: MIMEParser.MessageHeaderFlags
+    ) {
         let raw = try await executeAppleScript(MailScripts.messageSource(messageID: messageID))
-        return (MIMEParser.parse(source: raw), MIMEParser.body(source: raw))
+        return (
+            MIMEParser.parse(source: raw),
+            MIMEParser.body(source: raw),
+            MIMEParser.headerFlags(source: raw)
+        )
     }
 
     /// In-process Mail liveness probe — no AppleScript, no TCC automation to
