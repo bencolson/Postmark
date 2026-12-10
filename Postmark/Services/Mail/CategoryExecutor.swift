@@ -164,7 +164,7 @@ final class CategoryExecutor {
     /// and returns nil on any unexpected/free-form output so callers fail closed
     /// instead of drafting unparsed LLM text.
     static func extractSuggestedReply(_ text: String) -> String? {
-        let cleaned = unwrapJSONCodeFence(text)
+        let cleaned = LLMOutput.unwrapJSONCodeFence(text)
         guard let data = cleaned.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let reply = json["suggested_reply"] as? String
@@ -174,15 +174,4 @@ final class CategoryExecutor {
         return trimmed
     }
 
-    private static func unwrapJSONCodeFence(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("```"), trimmed.hasSuffix("```") else { return trimmed }
-        var lines = trimmed.components(separatedBy: "\n")
-        guard lines.count >= 2 else { return trimmed }
-        lines.removeFirst()
-        if lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
-            lines.removeLast()
-        }
-        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
 }

@@ -79,3 +79,26 @@ final class OutputParsingTests: XCTestCase {
         }
     }
 }
+
+final class LLMOutputTests: XCTestCase {
+    func testUnwrapJSONCodeFence() {
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json\n{\"a\":1}\n```"), "{\"a\":1}")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("  ```\n[1]\n```  "), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("````json\n[1]\n````"), "[1]", "longer fences")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json [1]```"), "[1]", "single line")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("[1]"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```"), "```", "a bare fence is not unwrapped to nothing")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("text ```[1]```"), "text ```[1]```", "prose is left alone")
+    }
+}
+
+final class LLMOutputLineEndingTests: XCTestCase {
+    func testCRLFFences() {
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json\r\n[1]\r\n```"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```\r\n[1]\r\n```"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```JSON\r\n{\"a\":\r\n1}\r\n```"), "{\"a\":\r\n1}")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json \r\n[1]\r\n```"), "[1]", "trailing space after the info string")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```jsonc\r\n[1]\r\n```"), "[1]", "whole info string dropped, not just a json prefix")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json5\n[1]\n```"), "[1]")
+    }
+}
