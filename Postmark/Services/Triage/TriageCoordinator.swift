@@ -5,9 +5,43 @@ import Foundation
 /// and LLM work is `await`-ed and lands on MailBridge's background queue.
 @MainActor
 final class TriageCoordinator {
-    private let poller = MailPoller()
-    private let forwarder = SiloForwarder()
-    private let stores = RulesStore.shared
+    /// Everything a sweep touches outside itself. `live` is the real app;
+    /// tests substitute a fake Mail, a scripted AI client and temp-file stores.
+    struct Dependencies {
+        var rulesStore: RulesStore
+        var mail: MailScriptRunning
+        var makeClient: @MainActor (ProviderSpec) throws -> AIClient
+        var notifier: TriageNotifying
+        var forwardHistory: UserDefaults
+        /// Clock for quiet-hours checks.
+        var now: () -> Date
+
+        @MainActor static var live: Dependencies {
+            Dependencies(
+                rulesStore: .shared,
+                mail: LiveMailScriptRunner(),
+                makeClient: { try AIClientFactory.client(for: $0, keychain: KeychainService()) },
+                notifier: Notifier.shared,
+                forwardHistory: .standard,
+                now: Date.init
+            )
+        }
+    }
+
+    private let deps: Dependencies
+    private let poller: MailPoller
+    private let forwarder: SiloForwarder
+    private var stores: RulesStore { deps.rulesStore }
+
+    convenience init() {
+        self.init(dependencies: .live)
+    }
+
+    init(dependencies: Dependencies) {
+        deps = dependencies
+        poller = MailPoller(runner: dependencies.mail)
+        forwarder = SiloForwarder(runner: dependencies.mail)
+    }
 
     /// Fired after each run so the menu-bar icon / digest can react.
     var onRun: ((TriageRun) -> Void)?
@@ -25,16 +59,16 @@ final class TriageCoordinator {
         isRunning = true
         defer { isRunning = false }
 
-        let started = Date()
+        let started = deps.now()
 
         guard let rules = stores.load() else {
             ActivityLog.shared.record("Rules missing or invalid — run aborted", kind: .error, level: .error)
             onFatalError?("Rule file is missing or invalid — check Settings → Rules.")
             return
         }
-        Notifier.shared.setQuietHours(rules.polling.quietHours)
+        deps.notifier.setQuietHours(rules.polling.quietHours)
 
-        if scheduled, rules.polling.quietHours?.isActive() == true {
+        if scheduled, rules.polling.quietHours?.isActive(at: deps.now()) == true {
             ActivityLog.shared.record("Scheduled poll skipped — quiet hours active", kind: .app, level: .debug)
             return
         }
@@ -49,7 +83,7 @@ final class TriageCoordinator {
         // Provider failure is run-fatal: nothing to classify with.
         let client: AIClient
         do {
-            client = try AIClientFactory.client(for: rules.provider, keychain: KeychainService())
+            client = try deps.makeClient(rules.provider)
         } catch {
             let msg = error.localizedDescription
             ActivityLog.shared.record("Provider failure: \(msg)", kind: .error, level: .error)
@@ -80,7 +114,7 @@ final class TriageCoordinator {
         var forwardBudget = ForwardBudget(
             perRun: rules.attachment.forward.maxForwardsPerRunOrDefault,
             perHour: rules.attachment.forward.maxForwardsPerHourOrDefault,
-            recentSends: ForwardBudget.loadRecentSends()
+            recentSends: ForwardBudget.loadRecentSends(from: deps.forwardHistory)
         )
         var skipped = 0
         var errors: [String] = []
@@ -125,7 +159,7 @@ final class TriageCoordinator {
             // we cannot know whether a production doc exists, so retry next run.
             if !message.attachmentsResolved {
                 do {
-                    let resolved = try await MailBridge.resolveMessage(for: message.id)
+                    let resolved = try await MailBridge.resolveMessage(for: message.id, runner: deps.mail)
                     message.attachments = resolved.attachments
                     message.bodyPart = resolved.body
                     message.headerFlags = resolved.headerFlags
@@ -197,7 +231,7 @@ final class TriageCoordinator {
                                 forwardedCount += outcome.forwarded.count
                                 if outcome.sent {
                                     forwardBudget.recordSend()
-                                    forwardBudget.saveRecentSends()
+                                    forwardBudget.saveRecentSends(to: deps.forwardHistory)
                                 }
                                 outcome.errors.forEach { resultErrors.append($0) }
                             }
@@ -269,7 +303,7 @@ final class TriageCoordinator {
                                     forwardedCount += outcome.forwarded.count
                                     if outcome.sent {
                                         forwardBudget.recordSend()
-                                        forwardBudget.saveRecentSends()
+                                        forwardBudget.saveRecentSends(to: deps.forwardHistory)
                                     }
                                     outcome.errors.forEach { resultErrors.append($0) }
                                 }
@@ -299,7 +333,12 @@ final class TriageCoordinator {
 
             // 3. Category route — only in live mode; in dry-run log intended actions.
             if actingEnabled {
-                let executor = CategoryExecutor(client: client, draftPrompt: actionRule.action.draftPrompt, forwarder: forwarder)
+                let executor = CategoryExecutor(
+                    client: client,
+                    draftPrompt: actionRule.action.draftPrompt,
+                    forwarder: forwarder,
+                    runner: deps.mail
+                )
                 let outcome = await executor.execute(
                     rule: actionRule,
                     message: message,
@@ -308,7 +347,7 @@ final class TriageCoordinator {
                 )
                 if outcome.didForward {
                     forwardBudget.recordSend()
-                    forwardBudget.saveRecentSends()
+                    forwardBudget.saveRecentSends(to: deps.forwardHistory)
                 }
                 outcome.errors.forEach { resultErrors.append($0) }
                 ActivityLog.shared.record(
@@ -380,7 +419,7 @@ final class TriageCoordinator {
         )
         // Only alert Notification Center when a run encounters errors.
         if !run.errors.isEmpty {
-            Notifier.shared.postErrors(run.errors)
+            deps.notifier.postErrors(run.errors, title: nil)
         }
         onRun?(run)
     }

@@ -78,3 +78,12 @@ final class KeychainService {
 extension KeychainService {
     static let siloInboundLabel = "silo.inbound"
 }
+
+/// Read-only view of stored secrets, so the rules store and the AI client
+/// factory can be tested against an in-memory store instead of the Keychain.
+protocol KeyStore {
+    func getKey(label: String) -> String?
+    func getKey(for provider: AIProvider) -> String?
+}
+
+extension KeychainService: KeyStore {}

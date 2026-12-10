@@ -7,8 +7,16 @@ final class OpenAIClient: AIClient {
     private let baseURL: String
     private let apiKey: String
     private let model: String
+    private let session: URLSession
 
-    init(baseURL: String, apiKey: String = "", model: String, provider: AIProvider = .openai) {
+    init(
+        baseURL: String,
+        apiKey: String = "",
+        model: String,
+        provider: AIProvider = .openai,
+        session: URLSession = .shared
+    ) {
+        self.session = session
         self.baseURL = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
         self.apiKey = apiKey
         self.model = model
@@ -49,7 +57,7 @@ final class OpenAIClient: AIClient {
                     }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request)
                     guard let http = response as? HTTPURLResponse else {
                         throw AIClientError.requestFailed("No HTTP response")
                     }

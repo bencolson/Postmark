@@ -24,20 +24,17 @@ final class AnalysisStore {
 
     private var db: OpaquePointer?
 
-    private let dbURL: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Postmark", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("analysis.sqlite")
-    }()
+    private let dbURL: URL
+    private let legacyCooldownURL: URL
 
-    private let legacyCooldownURL: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Postmark", isDirectory: true)
-        return dir.appendingPathComponent("cooldown.json")
-    }()
+    private convenience init() {
+        self.init(dbURL: AppPaths.file("analysis.sqlite"), legacyCooldownURL: AppPaths.file("cooldown.json"))
+    }
 
-    private init() {
+    /// Tests pass a temp-directory database; the app uses `shared`.
+    init(dbURL: URL, legacyCooldownURL: URL) {
+        self.dbURL = dbURL
+        self.legacyCooldownURL = legacyCooldownURL
         open()
         createSchema()
         prune()
