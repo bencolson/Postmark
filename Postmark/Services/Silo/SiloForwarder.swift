@@ -7,6 +7,10 @@ final class SiloForwarder {
     struct Outcome {
         var forwarded: [String] = []   // document-type categories actually sent
         var errors: [String] = []
+        /// True once Mail confirmed the send (`SENDOK`). Non-fatal errors (a
+        /// skipped attachment, a failed body-PDF render) can coexist with a
+        /// successful send, so callers count forwards off this, not `errors`.
+        var sent = false
     }
 
     static let placeholderTokens = [
@@ -103,6 +107,7 @@ final class SiloForwarder {
             let r = try await MailBridge.executeAppleScript(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -157,6 +162,7 @@ final class SiloForwarder {
             let r = try await MailBridge.executeAppleScript(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: [(bodyPDF.path, bodyPDF.filename)])
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Body-doc forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -240,6 +246,7 @@ final class SiloForwarder {
             let r = try await MailBridge.executeAppleScript(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -264,7 +271,15 @@ final class SiloForwarder {
     /// (neutralizing `.`, `..`, and dotfiles), rejects empty names, and caps
     /// length to 200 UTF-8 bytes while preserving the extension.
     static func sanitizeAttachmentFilename(_ raw: String) -> String? {
-        let stripped = String(raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F })
+        // Drop C0/C1 controls, plus bidi overrides/isolates and zero-width
+        // marks that can disguise an extension (`invoice<U+202E>fdp.exe`).
+        let stripped = String(raw.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            if v < 0x20 || (0x7F...0x9F).contains(v) { return false }
+            if (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            if v == 0xFEFF || v == 0x061C { return false }
+            return true
+        })
         let noSeps = String(stripped.map { $0 == "/" || $0 == ":" || $0 == "\\" ? "_" : $0 })
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let noLeadingDots = String(noSeps.drop(while: { $0 == "." }))

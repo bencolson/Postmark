@@ -34,10 +34,17 @@ enum MIMEParser {
     /// Top-level RFC822 header signals identifying automated or bulk/list mail
     /// (RFC 3834 `Auto-Submitted`, `Precedence`, `List-Unsubscribe`, `List-Id`).
     struct MessageHeaderFlags: Equatable {
+        /// `Auto-Submitted` other than "no", or `Precedence: junk` (OOO, bounces).
         var isAutoSubmitted: Bool = false
-        var isMailingList: Bool = false
+        /// `Precedence: bulk` — newsletters and marketing blasts.
+        var isBulkPrecedence: Bool = false
+        /// `List-Id` / `List-Unsubscribe` / `Precedence: list`. Informational
+        /// only: Google Groups crew distros and call-sheet platforms set these
+        /// on genuine call sheets, so they must not block forwarding.
+        var hasListHeaders: Bool = false
 
-        var isBulkOrAutomated: Bool { isAutoSubmitted || isMailingList }
+        /// Whether the body-document pass should skip this message.
+        var blocksBodyDocForward: Bool { isAutoSubmitted || isBulkPrecedence }
 
         static let none = MessageHeaderFlags()
     }
@@ -96,11 +103,13 @@ enum MIMEParser {
                 let lowered = value.lowercased()
                 if lowered == "junk" {
                     flags.isAutoSubmitted = true
-                } else if lowered == "bulk" || lowered == "list" {
-                    flags.isMailingList = true
+                } else if lowered == "bulk" {
+                    flags.isBulkPrecedence = true
+                } else if lowered == "list" {
+                    flags.hasListHeaders = true
                 }
             case "list-unsubscribe", "list-id":
-                flags.isMailingList = true
+                flags.hasListHeaders = true
             default:
                 break
             }

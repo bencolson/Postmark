@@ -151,9 +151,17 @@ struct ForwardConfig: Codable, Equatable {
     /// Maximum number of auto-forwarded emails Postmark will send during a single
     /// triage sweep (across Silo attachments, body docs, and per-rule forwards).
     /// Optional so pre-existing rule files decode cleanly (defaulting to 10).
+    /// 0 disables automatic forwarding entirely.
     var maxForwardsPerRun: Int? = nil
 
-    var maxForwardsPerRunOrDefault: Int { max(1, maxForwardsPerRun ?? 10) }
+    /// Maximum number of auto-forwarded emails across any rolling 60 minutes,
+    /// persisted across runs and restarts. Bounds what a flood of crafted
+    /// emails can push out, since a per-run cap resets every poll.
+    /// 0 disables automatic forwarding entirely. Defaults to 30.
+    var maxForwardsPerHour: Int? = nil
+
+    var maxForwardsPerRunOrDefault: Int { max(0, maxForwardsPerRun ?? 10) }
+    var maxForwardsPerHourOrDefault: Int { max(0, maxForwardsPerHour ?? 30) }
 }
 
 /// A single message's triage outcome, for the digest and the analysis store.

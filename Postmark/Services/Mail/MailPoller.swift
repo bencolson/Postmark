@@ -87,8 +87,12 @@ final class MailPoller {
             }
             return (name.isEmpty ? email : name, email)
         }
-        if let lp = s.lastIndex(of: "("),
-           let rp = s[lp...].firstIndex(of: ")"),
+        // "addr (Name)": the address ends at the FIRST "(" and the comment
+        // runs to the LAST ")", so nested parentheses in the name stay intact
+        // (`a@corp.com (Name (Accounts))`). The spoofing concern behind the
+        // last-`<` rule above doesn't apply: the address comes first here.
+        if let lp = s.firstIndex(of: "("),
+           let rp = s.lastIndex(of: ")"),
            lp < rp {
             let name = String(s[s.index(after: lp)..<rp]).trimmingCharacters(in: .whitespaces)
             let email = String(s[..<lp]).trimmingCharacters(in: .whitespaces)

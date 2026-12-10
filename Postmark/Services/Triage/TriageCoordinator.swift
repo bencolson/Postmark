@@ -77,8 +77,11 @@ final class TriageCoordinator {
         var results: [TriageResult] = []
         var byCategory: [String: Int] = [:]
         var forwardedCount = 0
-        var forwardsSentThisRun = 0
-        let maxForwardsPerRun = rules.attachment.forward.maxForwardsPerRunOrDefault
+        var forwardBudget = ForwardBudget(
+            perRun: rules.attachment.forward.maxForwardsPerRunOrDefault,
+            perHour: rules.attachment.forward.maxForwardsPerHourOrDefault,
+            recentSends: ForwardBudget.loadRecentSends()
+        )
         var skipped = 0
         var errors: [String] = []
 
@@ -170,10 +173,10 @@ final class TriageCoordinator {
                         let classified = try await attachmentClassifier.classify(message: message)
                         attachmentDocFound = classified.contains { rules.attachment.forward.onlyTypes.contains($0.category) }
                         if actingEnabled {
-                            if attachmentDocFound && forwardsSentThisRun >= maxForwardsPerRun {
-                                resultErrors.append("Silo forward skipped — per-run cap (\(maxForwardsPerRun)) reached")
+                            if attachmentDocFound, let limit = forwardBudget.blockingLimit() {
+                                resultErrors.append("Silo forward skipped — \(limit.description) reached")
                                 ActivityLog.shared.record(
-                                    "Silo forward skipped — per-run auto-forward cap (\(maxForwardsPerRun)) reached",
+                                    "Silo forward skipped — auto-forward \(limit.description) reached",
                                     kind: .silo,
                                     level: .warn,
                                     messageID: message.id
@@ -192,8 +195,9 @@ final class TriageCoordinator {
                                 )
                                 forwarded = outcome.forwarded
                                 forwardedCount += outcome.forwarded.count
-                                if !outcome.forwarded.isEmpty {
-                                    forwardsSentThisRun += 1
+                                if outcome.sent {
+                                    forwardBudget.recordSend()
+                                    forwardBudget.saveRecentSends()
                                 }
                                 outcome.errors.forEach { resultErrors.append($0) }
                             }
@@ -223,14 +227,16 @@ final class TriageCoordinator {
             // 2b. Body-document pass — an inline-HTML call sheet has no
             //     attachment, so step 2 never sees it. A keyword pre-filter
             //     gates one extra classifier call that judges the body itself.
-            //     Bulk/mailing-list and auto-submitted messages are skipped so
+            //     `Precedence: bulk` and auto-submitted messages are skipped so
             //     newsletters/marketing mail cannot trigger body-doc forwards.
+            //     List headers alone don't skip: crew Google Groups and
+            //     call-sheet platforms send genuine call sheets with them.
             let bodyDocs = rules.attachment.bodyDocsOrDefault
             if bodyDocs.modeValue != .off, !attachmentDocFound,
                let bodyPart = message.bodyPart, !bodyPart.isEmpty {
-                if message.headerFlags.isBulkOrAutomated {
+                if message.headerFlags.blocksBodyDocForward {
                     ActivityLog.shared.record(
-                        "Body-doc pass skipped — bulk/auto-submitted mail headers detected",
+                        "Body-doc pass skipped — bulk-precedence/auto-submitted headers detected",
                         kind: .silo,
                         level: .debug,
                         messageID: message.id
@@ -245,10 +251,10 @@ final class TriageCoordinator {
                             let eligible = rules.attachment.forward.onlyTypes.contains(verdict.category)
                             let dateNote = verdict.date.map { ", date \($0)" } ?? ""
                             if eligible && live {
-                                if forwardsSentThisRun >= maxForwardsPerRun {
-                                    resultErrors.append("body-doc forward skipped — per-run cap (\(maxForwardsPerRun)) reached")
+                                if let limit = forwardBudget.blockingLimit() {
+                                    resultErrors.append("body-doc forward skipped — \(limit.description) reached")
                                     ActivityLog.shared.record(
-                                        "Body-doc forward skipped — per-run auto-forward cap (\(maxForwardsPerRun)) reached",
+                                        "Body-doc forward skipped — auto-forward \(limit.description) reached",
                                         kind: .silo,
                                         level: .warn,
                                         messageID: message.id
@@ -261,8 +267,9 @@ final class TriageCoordinator {
                                     )
                                     forwarded += outcome.forwarded
                                     forwardedCount += outcome.forwarded.count
-                                    if !outcome.forwarded.isEmpty {
-                                        forwardsSentThisRun += 1
+                                    if outcome.sent {
+                                        forwardBudget.recordSend()
+                                        forwardBudget.saveRecentSends()
                                     }
                                     outcome.errors.forEach { resultErrors.append($0) }
                                 }
@@ -297,10 +304,11 @@ final class TriageCoordinator {
                     rule: actionRule,
                     message: message,
                     includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault,
-                    canForward: forwardsSentThisRun < maxForwardsPerRun
+                    canForward: forwardBudget.canSend()
                 )
                 if outcome.didForward {
-                    forwardsSentThisRun += 1
+                    forwardBudget.recordSend()
+                    forwardBudget.saveRecentSends()
                 }
                 outcome.errors.forEach { resultErrors.append($0) }
                 ActivityLog.shared.record(

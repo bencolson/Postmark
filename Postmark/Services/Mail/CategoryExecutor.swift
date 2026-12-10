@@ -85,14 +85,12 @@ final class CategoryExecutor {
                 attempted = true
                 await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
                 let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
-                if outcome.errors.isEmpty {
-                    didForward = true
-                }
+                didForward = outcome.sent
                 outcome.errors.forEach { errors.append($0) }
             } else {
-                errors.append("forward skipped — per-run auto-forward cap reached")
+                errors.append("forward skipped — auto-forward cap (per-run or hourly) reached")
                 await ActivityLog.shared.record(
-                    "Rule forward to <\(forwardTo)> skipped — per-run auto-forward cap reached",
+                    "Rule forward to <\(forwardTo)> skipped — auto-forward cap (per-run or hourly) reached",
                     kind: .silo,
                     level: .warn,
                     messageID: message.id
