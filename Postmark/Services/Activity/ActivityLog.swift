@@ -54,10 +54,7 @@ final class ActivityLog: ObservableObject {
     private let logQueue = DispatchQueue(label: "ltd.colson.postmark.activity", qos: .utility)
 
     private init() {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Postmark", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        fileURL = dir.appendingPathComponent("activity.log")
+        fileURL = AppPaths.file("activity.log")
         linesAppended = Self.countLines(at: fileURL)
         loadTail()
     }

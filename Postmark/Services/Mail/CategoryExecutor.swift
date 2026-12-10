@@ -7,11 +7,18 @@ final class CategoryExecutor {
     private let client: AIClient?
     private let draftPrompt: String?
     private let forwarder: SiloForwarder
+    private let runner: MailScriptRunning
 
-    init(client: AIClient?, draftPrompt: String?, forwarder: SiloForwarder = SiloForwarder()) {
+    init(
+        client: AIClient?,
+        draftPrompt: String?,
+        forwarder: SiloForwarder = SiloForwarder(),
+        runner: MailScriptRunning = LiveMailScriptRunner()
+    ) {
         self.client = client
         self.draftPrompt = draftPrompt
         self.forwarder = forwarder
+        self.runner = runner
     }
 
     struct Result {
@@ -35,7 +42,7 @@ final class CategoryExecutor {
         if let move = action.move {
             attempted = true
             do {
-                let r = try await MailBridge.executeAppleScript(MailScripts.moveMessage(messageID: message.id, to: move))
+                let r = try await runner.run(MailScripts.moveMessage(messageID: message.id, to: move))
                 if r == "NOTFOUND" {
                     await ActivityLog.shared.record("Message not found — move skipped", kind: .action, level: .warn, messageID: message.id)
                 } else if r != "OK" {
@@ -53,7 +60,7 @@ final class CategoryExecutor {
         if action.markRead == true {
             attempted = true
             do {
-                let r = try await MailBridge.executeAppleScript(MailScripts.markRead(messageID: message.id))
+                let r = try await runner.run(MailScripts.markRead(messageID: message.id))
                 if r == "NOTFOUND" {
                     await ActivityLog.shared.record("Message not found — mark-read skipped", kind: .action, level: .warn, messageID: message.id)
                 } else if r != "OK" {
@@ -142,7 +149,7 @@ final class CategoryExecutor {
             let subject = message.subject.hasPrefix("Re: ") || message.subject.uppercased().hasPrefix("RE:")
                 ? message.subject
                 : "Re: \(message.subject)"
-            _ = try await MailBridge.executeAppleScript(
+            _ = try await runner.run(
                 MailScripts.createDraft(to: message.fromEmail, subject: subject, body: reply)
             )
             await ActivityLog.shared.record("Draft created to <\(message.fromEmail)>", kind: .action, messageID: message.id)

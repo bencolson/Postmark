@@ -6,14 +6,19 @@ import Foundation
 final class MailPoller {
     private let fsString = String(Character(UnicodeScalar(UInt8(31))))
     private let rsString = String(Character(UnicodeScalar(UInt8(30))))
+    private let runner: MailScriptRunning
+
+    init(runner: MailScriptRunning = LiveMailScriptRunner()) {
+        self.runner = runner
+    }
 
     func poll(daysWindow: Int, unreadOnly: Bool = true) async throws -> [MailMessage] {
         await ActivityLog.shared.record("Polling inbox (window \(daysWindow)d, \(unreadOnly ? "unread only" : "all messages")", kind: .poll, level: .debug)
         // Surface the real error (e.g. a denied Automation permission) rather
         // than collapsing it into "Mail is not running". In-process probe, not
         // AppleScript — the System Events check it replaced was flaky.
-        guard MailBridge.isMailRunning() else { throw MailBridgeError.mailNotRunning }
-        let raw = try await MailBridge.executeAppleScript(MailScripts.listInbox(daysWindow: daysWindow, unreadOnly: unreadOnly))
+        guard runner.isMailRunning() else { throw MailBridgeError.mailNotRunning }
+        let raw = try await runner.run(MailScripts.listInbox(daysWindow: daysWindow, unreadOnly: unreadOnly))
         let messages = parse(raw)
         await ActivityLog.shared.record("Polled \(messages.count) message\(messages.count == 1 ? "" : "s")", kind: .poll)
         return messages
@@ -21,7 +26,7 @@ final class MailPoller {
 
     func body(for messageID: String) async throws -> String {
         do {
-            return try await MailBridge.executeAppleScript(MailScripts.messageBody(messageID: messageID))
+            return try await runner.run(MailScripts.messageBody(messageID: messageID))
         } catch {
             await ActivityLog.shared.record("Body fetch failed: \(error.localizedDescription)", kind: .poll, level: .error, messageID: messageID)
             throw error
@@ -30,7 +35,7 @@ final class MailPoller {
 
     // MARK: - Parsing
 
-    private func parse(_ raw: String) -> [MailMessage] {
+    func parse(_ raw: String) -> [MailMessage] {
         guard !raw.isEmpty else { return [] }
         let records = raw.split(separator: rsString, omittingEmptySubsequences: true)
         var messages: [MailMessage] = []
@@ -42,7 +47,8 @@ final class MailPoller {
             let subject = String(fields[2])
             let epoch = Double(String(fields[3])).flatMap { Date(timeIntervalSince1970: $0) } ?? Date()
             let mailbox = String(fields[4])
-            let attachments = parseAttachments(String(fields[5]))
+            // The attachments field is optional: a 5-field record used to trap here.
+            let attachments = fields.count > 5 ? parseAttachments(String(fields[5])) : []
             let (name, email) = Self.parseSender(sender)
             let msg = MailMessage(
                 id: id,

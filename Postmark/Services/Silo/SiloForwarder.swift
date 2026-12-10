@@ -13,6 +13,12 @@ final class SiloForwarder {
         var sent = false
     }
 
+    private let runner: MailScriptRunning
+
+    init(runner: MailScriptRunning = LiveMailScriptRunner()) {
+        self.runner = runner
+    }
+
     static let placeholderTokens = [
         "REPLACE_WITH_YOUR_Silo_INBOUND_ADDRESS",
         "REPLACE_WITH_YOUR_Silo_DEV_INBOUND_ADDRESS",
@@ -104,7 +110,7 @@ final class SiloForwarder {
         let subject = "Production docs — \(message.subject)"
         let body = "Auto-forwarded by Postmark. Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
             outcome.sent = (r == "SENDOK")
@@ -123,6 +129,9 @@ final class SiloForwarder {
             outcome.errors.append("forward: \(error.localizedDescription)")
             await ActivityLog.shared.record("Forward error: \(error.localizedDescription)", kind: .silo, level: .error, messageID: message.id)
         }
+        // `forwarded` was filled while staging; only a confirmed send counts,
+        // so a failed send never shows up as forwarded in the run digest.
+        if !outcome.sent { outcome.forwarded = [] }
 
         try? FileManager.default.removeItem(at: folder)
         return outcome
@@ -159,7 +168,7 @@ final class SiloForwarder {
         let subject = "Production docs — \(message.subject)"
         let body = "Auto-forwarded by Postmark (document in message body). Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: [(bodyPDF.path, bodyPDF.filename)])
             )
             outcome.sent = (r == "SENDOK")
@@ -243,7 +252,7 @@ final class SiloForwarder {
         let subject = "Receipt — \(message.subject)"
         let body = "Auto-forwarded by Postmark. Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
             outcome.sent = (r == "SENDOK")

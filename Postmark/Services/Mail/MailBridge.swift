@@ -39,6 +39,20 @@ struct AppleScriptInvocation {
     let arguments: [AppleScriptArgument]
 }
 
+/// Runs Mail AppleScript. The app uses `LiveMailScriptRunner`; tests swap in a
+/// fake Mail that records every invocation and returns scripted results.
+protocol MailScriptRunning: Sendable {
+    func isMailRunning() -> Bool
+    func run(_ invocation: AppleScriptInvocation) async throws -> String
+}
+
+struct LiveMailScriptRunner: MailScriptRunning {
+    func isMailRunning() -> Bool { MailBridge.isMailRunning() }
+    func run(_ invocation: AppleScriptInvocation) async throws -> String {
+        try await MailBridge.executeAppleScript(invocation)
+    }
+}
+
 enum MailBridgeError: LocalizedError {
     case scriptFailed(String)
     case mailNotRunning
@@ -153,12 +167,15 @@ final class MailBridge {
     /// header flags (for bulk/auto-submitted forwarding guardrails). The source
     /// can be ~1.8 MB, so callers must never fetch it twice for the same
     /// message. An empty source yields empty attachments, empty body, and no flags.
-    static func resolveMessage(for messageID: String) async throws -> (
+    static func resolveMessage(
+        for messageID: String,
+        runner: MailScriptRunning = LiveMailScriptRunner()
+    ) async throws -> (
         attachments: [MailAttachment],
         body: MIMEParser.MessageBody,
         headerFlags: MIMEParser.MessageHeaderFlags
     ) {
-        let raw = try await executeAppleScript(MailScripts.messageSource(messageID: messageID))
+        let raw = try await runner.run(MailScripts.messageSource(messageID: messageID))
         return (
             MIMEParser.parse(source: raw),
             MIMEParser.body(source: raw),

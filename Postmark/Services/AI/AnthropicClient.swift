@@ -5,10 +5,12 @@ final class AnthropicClient: AIClient {
     let provider = AIProvider.anthropic
     private let apiKey: String
     private let model: String
+    private let session: URLSession
 
-    init(apiKey: String, model: String) {
+    init(apiKey: String, model: String, session: URLSession = .shared) {
         self.apiKey = apiKey
         self.model = model
+        self.session = session
     }
 
     func stream(
@@ -44,7 +46,7 @@ final class AnthropicClient: AIClient {
                     }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request)
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     guard status == 200 else {
                         var errorBody = ""
