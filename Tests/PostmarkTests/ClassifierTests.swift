@@ -74,11 +74,22 @@ final class AttachmentClassifierTests: XCTestCase {
         XCTAssertEqual(results.map(\.category), ["Call Sheets", "skip"])
     }
 
-    func testKnownGap_FencedJSONIsRejected() async throws {
-        let client = ScriptedAIClient([.attachments: "```json\n[{\"filename\":\"a.pdf\",\"category\":\"Call Sheets\"}]\n```"])
+    func testFencedJSONIsUnwrapped() async throws {
+        for reply in [
+            "```json\n[{\"filename\":\"a.pdf\",\"category\":\"Call Sheets\"}]\n```",
+            "```\n[{\"filename\":\"a.pdf\",\"category\":\"Call Sheets\"}]\n```",
+            "```json [{\"filename\":\"a.pdf\",\"category\":\"Call Sheets\"}] ```",
+        ] {
+            let client = ScriptedAIClient([.attachments: reply])
+            let results = try await AttachmentClassifier(client: client, prompt: "C").classify(message: Fixtures.message(attachments: [Fixtures.attachment("a.pdf")]))
+            XCTAssertEqual(results.first?.category, "Call Sheets", reply)
+        }
+    }
+
+    func testJSONInsideProseStillFailsClosed() async throws {
+        let client = ScriptedAIClient([.attachments: "Here you go:\n```json\n[{\"filename\":\"a.pdf\",\"category\":\"Call Sheets\"}]\n```\nForward it!"])
         let results = try await AttachmentClassifier(client: client, prompt: "C").classify(message: Fixtures.message(attachments: [Fixtures.attachment("a.pdf")]))
-        XCTExpectFailure("attachment replies wrapped in a ```json fence are discarded (the draft parser unwraps fences; this one doesn't)")
-        XCTAssertEqual(results.first?.category, "Call Sheets")
+        XCTAssertEqual(results.first?.category, "skip")
     }
 
     func testClassifyBody() async throws {

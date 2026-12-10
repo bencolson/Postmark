@@ -89,7 +89,9 @@ final class AttachmentClassifier {
     }
 
     private func parseResponse(_ raw: String, attachments: [MailAttachment]) -> [(filename: String, category: String, date: String?)] {
-        guard let data = raw.data(using: .utf8),
+        // Models often wrap the array in a ```json fence despite the prompt;
+        // without unwrapping, every attachment silently fell back to "skip".
+        guard let data = LLMOutput.unwrapJSONCodeFence(raw).data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return [] }
 

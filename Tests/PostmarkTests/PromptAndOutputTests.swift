@@ -79,3 +79,15 @@ final class OutputParsingTests: XCTestCase {
         }
     }
 }
+
+final class LLMOutputTests: XCTestCase {
+    func testUnwrapJSONCodeFence() {
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json\n{\"a\":1}\n```"), "{\"a\":1}")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("  ```\n[1]\n```  "), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("````json\n[1]\n````"), "[1]", "longer fences")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json [1]```"), "[1]", "single line")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("[1]"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```"), "```", "a bare fence is not unwrapped to nothing")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("text ```[1]```"), "text ```[1]```", "prose is left alone")
+    }
+}
