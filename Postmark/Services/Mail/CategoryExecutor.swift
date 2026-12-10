@@ -98,9 +98,19 @@ final class CategoryExecutor {
         do {
             let raw = try await client.complete(
                 systemPrompt: prepared.systemPrompt,
-                userMessage: prepared.userMessage
+                userMessage: prepared.userMessage,
+                options: AICompletionOptions(maxTokens: 1024, temperature: nil)
             )
-            let reply = extractSuggestedReply(raw) ?? raw
+            guard let reply = Self.extractSuggestedReply(raw) else {
+                errors.append("draftReply: model output did not match expected JSON format — draft skipped")
+                await ActivityLog.shared.record(
+                    "Draft skipped — model output was not valid JSON with suggested_reply",
+                    kind: .action,
+                    level: .warn,
+                    messageID: message.id
+                )
+                return
+            }
             let subject = message.subject.hasPrefix("Re: ") || message.subject.uppercased().hasPrefix("RE:")
                 ? message.subject
                 : "Re: \(message.subject)"
@@ -114,13 +124,30 @@ final class CategoryExecutor {
         }
     }
 
-    /// Parse `{"suggested_reply": "..."}` out of the LLM response; return nil if
-    /// the shape doesn't match so the raw text is drafted instead.
-    private func extractSuggestedReply(_ text: String) -> String? {
-        guard let data = text.data(using: .utf8),
+    /// Strict parser for `{"suggested_reply": "..."}`. Unwraps an optional
+    /// fenced JSON block, requires a non-empty string within a sane length cap,
+    /// and returns nil on any unexpected/free-form output so callers fail closed
+    /// instead of drafting unparsed LLM text.
+    static func extractSuggestedReply(_ text: String) -> String? {
+        let cleaned = unwrapJSONCodeFence(text)
+        guard let data = cleaned.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let reply = json["suggested_reply"] as? String
         else { return nil }
-        return reply
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 10_000 else { return nil }
+        return trimmed
+    }
+
+    private static func unwrapJSONCodeFence(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("```"), trimmed.hasSuffix("```") else { return trimmed }
+        var lines = trimmed.components(separatedBy: "\n")
+        guard lines.count >= 2 else { return trimmed }
+        lines.removeFirst()
+        if lines.last?.trimmingCharacters(in: .whitespaces) == "```" {
+            lines.removeLast()
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

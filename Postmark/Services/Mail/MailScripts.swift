@@ -218,7 +218,6 @@ enum MailScripts {
             set outMsg to make new outgoing message with properties {subject:msgSubject, content:msgBody, visible:true}
             tell outMsg
                 make new to recipient with properties {address:recipientAddr}
-                activate
             end tell
         end tell
         return "DRAFT_OPENED"
