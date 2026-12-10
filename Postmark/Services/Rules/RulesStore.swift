@@ -4,10 +4,24 @@ import Foundation
 /// per-message cooldown log (Message-ID → attempted-at timestamp).
 @MainActor
 final class RulesStore {
-    static let shared = RulesStore()
-    private init() {}
+    static let shared = RulesStore(
+        fileURL: AppPaths.file("PostmarkRules.json"),
+        templateURL: Bundle.main.url(forResource: "PostmarkRules", withExtension: "json.template"),
+        analysis: .shared,
+        keyStore: KeychainService()
+    )
 
-    private let keychain = KeychainService()
+    /// Tests build their own store over a temp rules file, a temp database and
+    /// an in-memory key store; the app uses `shared`.
+    init(fileURL: URL, templateURL: URL?, analysis: AnalysisStore, keyStore: KeyStore) {
+        self.fileURL = fileURL
+        self.templateURL = templateURL
+        self.analysis = analysis
+        self.keyStore = keyStore
+    }
+
+    private let analysis: AnalysisStore
+    private let keyStore: KeyStore
     private static var isRunningForPreviews: Bool {
         ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1"
     }
@@ -35,7 +49,7 @@ final class RulesStore {
                 baseURL: nil
             ),
             classifier: ClassifierConfig(
-                prompt: "Categorize this email as ONE of: lead, receipt, low-priority, other.\n\nEmail subject: {{subject}}\nFrom: {{fromName}} <{{fromEmail}}>\nBody: {{body}}\n\nCategory:"
+                prompt: "Categorize this email as ONE of: lead, receipt, low-priority, other. Reply with only the category word."
             ),
             rules: [
                 Rule(
@@ -46,7 +60,7 @@ final class RulesStore {
                         move: nil,
                         leave: true,
                         draftReply: true,
-                        draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}\n\n{{body}}"
+                        draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}"
                     )
                 ),
                 Rule(
@@ -86,16 +100,9 @@ final class RulesStore {
         )
     }
     #endif
-    private let fileURL: URL = {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Postmark", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("PostmarkRules.json")
-    }()
+    private let fileURL: URL
 
-    private let templateURL: URL? = {
-        Bundle.main.url(forResource: "PostmarkRules", withExtension: "json.template")
-    }()
+    private let templateURL: URL?
 
     /// Built-in last-resort rules used only when the bundled template is
     /// missing — constructed through the Codable types so it always decodes.
@@ -120,7 +127,9 @@ final class RulesStore {
                 prompt: "You are a mail triage assistant. Classify the email into exactly one category: lead, receipt, low-priority, other. Reply with only the category word."
             ),
             rules: [
-                Rule(id: "lead", label: "Lead", action: Action(markRead: false, move: nil, leave: false, draftReply: true, draftPrompt: nil)),
+                // Drafting requires a prompt (see validateAction); without one these
+                // fallback rules failed their own validation and triage refused to run.
+                Rule(id: "lead", label: "Lead", action: Action(markRead: false, move: nil, leave: false, draftReply: true, draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}")),
                 Rule(id: "receipt", label: "Receipt", action: Action(markRead: true, move: "Receipts & Bookkeeping", leave: false, draftReply: false, draftPrompt: nil)),
                 Rule(id: "low-priority", label: "Low Priority", action: Action(markRead: false, move: "Low Priority", leave: false, draftReply: false, draftPrompt: nil)),
                 Rule(id: "other", label: "Other", action: Action(markRead: false, move: nil, leave: true, draftReply: false, draftPrompt: nil)),
@@ -239,14 +248,14 @@ final class RulesStore {
 
     /// True when the message was already processed within the TTL window.
     func isOnCooldown(messageID: String) -> Bool {
-        AnalysisStore.shared.isOnCooldown(messageID: messageID)
+        analysis.isOnCooldown(messageID: messageID)
     }
 
     /// Record a successful triage outcome — ticks the cooldown and stores the
     /// analysis row. Only called after classification succeeds, so a provider
     /// flake leaves the message un-ticked to retry next run.
     func recordProcessed(result: TriageResult) {
-        AnalysisStore.shared.recordProcessed(
+        analysis.recordProcessed(
             messageID: result.messageID,
             subject: result.subject,
             sender: result.sender,
@@ -260,7 +269,7 @@ final class RulesStore {
 
     /// Dev-only: empty the analysis/cooldown database.
     func clearAnalysis() {
-        AnalysisStore.shared.clearAll()
+        analysis.clearAll()
         ActivityLog.shared.record("Cooldown & analysis database cleared", kind: .app)
     }
 
@@ -270,6 +279,6 @@ final class RulesStore {
     /// `mail.silo.day`), read from the Keychain. Empty until configured in
     /// Settings → Silo; `SiloForwarder` refuses empty/placeholder addresses.
     var siloAddress: String {
-        keychain.getKey(label: KeychainService.siloInboundLabel) ?? ""
+        keyStore.getKey(label: KeychainService.siloInboundLabel) ?? ""
     }
 }

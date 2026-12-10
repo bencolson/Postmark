@@ -23,7 +23,7 @@ struct ProviderSpec: Codable, Equatable {
 
 @MainActor
 enum AIClientFactory {
-    static func client(for spec: ProviderSpec, keychain: KeychainService) throws -> AIClient {
+    static func client(for spec: ProviderSpec, keychain: KeyStore) throws -> AIClient {
         let model = spec.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedModel = model.isEmpty ? spec.provider.defaultModel : model
 
@@ -40,7 +40,7 @@ enum AIClientFactory {
         }
     }
 
-    private static func requiredKey(for provider: AIProvider, keychain: KeychainService) throws -> String {
+    private static func requiredKey(for provider: AIProvider, keychain: KeyStore) throws -> String {
         guard let key = keychain.getKey(for: provider), !key.isEmpty else {
             throw AIClientError.missingAPIKey(provider.displayName)
         }

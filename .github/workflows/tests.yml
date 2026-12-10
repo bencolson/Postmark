@@ -1,0 +1,38 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # GitHub-hosted runner: tests use a fake Mail, a scripted model and temp
+    # files, so they need no Mail account, Keychain, API keys or network.
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Unit and integration tests
+        run: swift test
+
+      - name: Build app (Xcode project)
+        # Actions runs bash with pipefail, so a failed build fails the step.
+        run: |
+          xcodebuild -project Postmark.xcodeproj -scheme Postmark -configuration Debug \
+            -destination 'platform=macOS' -derivedDataPath build/DerivedData \
+            ENABLE_DEBUG_DYLIB=NO CODE_SIGNING_ALLOWED=NO build | tail -n 5

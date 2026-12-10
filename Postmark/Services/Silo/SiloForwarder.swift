@@ -7,12 +7,34 @@ final class SiloForwarder {
     struct Outcome {
         var forwarded: [String] = []   // document-type categories actually sent
         var errors: [String] = []
+        /// True once Mail confirmed the send (`SENDOK`). Non-fatal errors (a
+        /// skipped attachment, a failed body-PDF render) can coexist with a
+        /// successful send, so callers count forwards off this, not `errors`.
+        var sent = false
+    }
+
+    private let runner: MailScriptRunning
+
+    init(runner: MailScriptRunning = LiveMailScriptRunner()) {
+        self.runner = runner
     }
 
     static let placeholderTokens = [
         "REPLACE_WITH_YOUR_Silo_INBOUND_ADDRESS",
         "REPLACE_WITH_YOUR_Silo_DEV_INBOUND_ADDRESS",
     ]
+
+    private static let siloAddressRegex = try! NSRegularExpression(
+        pattern: "^[A-Za-z0-9._%+-]+@mail\\.silo\\.day$",
+        options: [.caseInsensitive]
+    )
+
+    static func isValidSiloAddress(_ address: String) -> Bool {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !placeholderTokens.contains(trimmed) else { return false }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        return siloAddressRegex.firstMatch(in: trimmed, options: [], range: range) != nil
+    }
 
     /// `toForward` maps attachment name → the doc category it was classified into.
     func forward(
@@ -35,12 +57,12 @@ final class SiloForwarder {
         guard !eligible.isEmpty else { return outcome }
         let bodyPDFWanted = includeBodyPDF && !(message.bodyPart?.isEmpty ?? true)
 
-        // Runtime guard: never send to a placeholder or an empty address.
+        // Runtime guard: never send to a placeholder, empty, or non-Silo address.
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
-            outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
+        guard Self.isValidSiloAddress(target) else {
+            outcome.errors.append("Silo inbound address not configured or invalid — check Settings → Silo. No forward sent.")
             await ActivityLog.shared.record(
-                "Silo forward refused — inbound address placeholder/empty",
+                "Silo forward refused — inbound address invalid/placeholder/empty",
                 kind: .silo,
                 level: .warn,
                 messageID: message.id
@@ -69,7 +91,7 @@ final class SiloForwarder {
         // failure never blocks the real attachments from going out). Only added
         // once a real doc made it to disk, so it can never go out alone.
         if bodyPDFWanted, !attachFiles.isEmpty {
-            if let bodyPDF = try await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
+            if let bodyPDF = await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
                 attachFiles.append((bodyPDF.path, bodyPDF.filename))
             }
         }
@@ -88,9 +110,10 @@ final class SiloForwarder {
         let subject = "Production docs — \(message.subject)"
         let body = "Auto-forwarded by Postmark. Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -106,6 +129,9 @@ final class SiloForwarder {
             outcome.errors.append("forward: \(error.localizedDescription)")
             await ActivityLog.shared.record("Forward error: \(error.localizedDescription)", kind: .silo, level: .error, messageID: message.id)
         }
+        // `forwarded` was filled while staging; only a confirmed send counts,
+        // so a failed send never shows up as forwarded in the run digest.
+        if !outcome.sent { outcome.forwarded = [] }
 
         try? FileManager.default.removeItem(at: folder)
         return outcome
@@ -118,10 +144,10 @@ final class SiloForwarder {
     func forwardBodyDocument(message: MailMessage, category: String, address: String) async -> Outcome {
         var outcome = Outcome()
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
-            outcome.errors.append("Silo inbound address not configured — check Settings → Silo. No forward sent.")
+        guard Self.isValidSiloAddress(target) else {
+            outcome.errors.append("Silo inbound address not configured or invalid — check Settings → Silo. No forward sent.")
             await ActivityLog.shared.record(
-                "Silo body-doc forward refused — inbound address placeholder/empty",
+                "Silo body-doc forward refused — inbound address invalid/placeholder/empty",
                 kind: .silo,
                 level: .warn,
                 messageID: message.id
@@ -142,9 +168,10 @@ final class SiloForwarder {
         let subject = "Production docs — \(message.subject)"
         let body = "Auto-forwarded by Postmark (document in message body). Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: [(bodyPDF.path, bodyPDF.filename)])
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Body-doc forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -170,10 +197,10 @@ final class SiloForwarder {
     func forwardWholeMessage(message: MailMessage, to address: String, includeBodyPDF: Bool = true) async -> Outcome {
         var outcome = Outcome()
         let target = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty, !Self.placeholderTokens.contains(target) else {
-            outcome.errors.append("Forward address not configured — check Settings → Rules. No forward sent.")
+        guard !target.isEmpty, !Self.placeholderTokens.contains(target), MailPoller.isValidEmailAddress(target) else {
+            outcome.errors.append("Forward address not configured or invalid — check Settings → Rules. No forward sent.")
             await ActivityLog.shared.record(
-                "Rule forward refused — address placeholder/empty",
+                "Rule forward refused — address invalid/placeholder/empty",
                 kind: .silo,
                 level: .warn,
                 messageID: message.id
@@ -199,7 +226,7 @@ final class SiloForwarder {
         // Best-effort body PDF — receipts that are HTML-in-body now forward
         // usefully instead of arriving at the destination as a bare stub.
         if includeBodyPDF, !(message.bodyPart?.isEmpty ?? true) {
-            if let bodyPDF = try await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
+            if let bodyPDF = await renderBodyPDF(of: message, into: folder, outcome: &outcome) {
                 attachFiles.append((bodyPDF.path, bodyPDF.filename))
             }
         }
@@ -225,9 +252,10 @@ final class SiloForwarder {
         let subject = "Receipt — \(message.subject)"
         let body = "Auto-forwarded by Postmark. Original sender: \(message.sender)."
         do {
-            let r = try await MailBridge.executeAppleScript(
+            let r = try await runner.run(
                 MailScripts.forwardAttachments(to: target, subject: subject, body: body, attachments: attachFiles)
             )
+            outcome.sent = (r == "SENDOK")
             if r != "SENDOK" {
                 outcome.errors.append("forward: \(r)")
                 await ActivityLog.shared.record("Forward failed: \(r)", kind: .silo, level: .error, messageID: message.id)
@@ -247,6 +275,49 @@ final class SiloForwarder {
         return outcome
     }
 
+    /// Sanitize an untrusted MIME attachment filename before writing to disk:
+    /// strips NUL/control bytes, replaces path separators, drops leading dots
+    /// (neutralizing `.`, `..`, and dotfiles), rejects empty names, and caps
+    /// length to 200 UTF-8 bytes while preserving the extension.
+    static func sanitizeAttachmentFilename(_ raw: String) -> String? {
+        // Drop C0/C1 controls, plus bidi overrides/isolates and zero-width
+        // marks that can disguise an extension (`invoice<U+202E>fdp.exe`).
+        let stripped = String(raw.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            if v < 0x20 || (0x7F...0x9F).contains(v) { return false }
+            if (0x200B...0x200F).contains(v) || (0x202A...0x202E).contains(v) || (0x2066...0x2069).contains(v) { return false }
+            if v == 0xFEFF || v == 0x061C { return false }
+            return true
+        })
+        let noSeps = String(stripped.map { $0 == "/" || $0 == ":" || $0 == "\\" ? "_" : $0 })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let noLeadingDots = String(noSeps.drop(while: { $0 == "." }))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !noLeadingDots.isEmpty,
+              noLeadingDots != ".",
+              noLeadingDots != "..",
+              noLeadingDots.contains(where: { $0 != "_" && $0 != "." })
+        else { return nil }
+
+        let maxBytes = 200
+        if noLeadingDots.utf8.count <= maxBytes {
+            return noLeadingDots
+        }
+        let ns = noLeadingDots as NSString
+        let ext = ns.pathExtension
+        let suffix = (!ext.isEmpty && ext.utf8.count <= 20) ? ".\(ext)" : ""
+        let stemBudget = max(1, maxBytes - suffix.utf8.count)
+        let stem = ns.deletingPathExtension
+        var truncated = ""
+        for ch in stem {
+            let next = truncated + String(ch)
+            if next.utf8.count > stemBudget { break }
+            truncated = next
+        }
+        let result = (truncated.isEmpty ? "attachment" : truncated) + suffix
+        return result
+    }
+
     /// Write every attachment's decoded bytes into `folder`; returns a map of
     /// filename → saved path for the ones that landed on disk. Attachments
     /// whose bytes were never resolved (missing data) append an error, which
@@ -254,17 +325,36 @@ final class SiloForwarder {
     /// attachment still prevents an empty forward.
     private func saveAttachments(of message: MailMessage, into folder: URL, outcome: inout Outcome) async -> [String: String] {
         var savedPaths: [String: String] = [:]
+        let canonicalFolderPrefix = folder.standardizedFileURL.path + "/"
+
         for att in message.attachments {
             guard let data = att.data, !data.isEmpty else {
                 outcome.errors.append("attachment data missing: \(att.name)")
                 continue
             }
-            let safeName = String(att.name.map { $0 == "/" || $0 == ":" || $0 == "\\" ? "_" : $0 })
-            guard !safeName.isEmpty else {
-                outcome.errors.append("attachment data missing: \(att.name)")
+            guard let baseSafeName = Self.sanitizeAttachmentFilename(att.name) else {
+                outcome.errors.append("attachment filename rejected: \(att.name)")
                 continue
             }
-            let dest = folder.appendingPathComponent(safeName)
+
+            // Deduplicate colliding sanitized filenames inside `folder`.
+            var candidate = baseSafeName
+            var dest = folder.appendingPathComponent(candidate)
+            var suffix = 2
+            while FileManager.default.fileExists(atPath: dest.path) {
+                let ns = baseSafeName as NSString
+                let ext = ns.pathExtension
+                let stem = ns.deletingPathExtension
+                candidate = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                dest = folder.appendingPathComponent(candidate)
+                suffix += 1
+            }
+
+            guard dest.standardizedFileURL.path.hasPrefix(canonicalFolderPrefix) else {
+                outcome.errors.append("attachment path escaped staging folder: \(att.name)")
+                continue
+            }
+
             do {
                 try data.write(to: dest)
                 savedPaths[att.name] = dest.path

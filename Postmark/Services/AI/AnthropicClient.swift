@@ -5,13 +5,19 @@ final class AnthropicClient: AIClient {
     let provider = AIProvider.anthropic
     private let apiKey: String
     private let model: String
+    private let session: URLSession
 
-    init(apiKey: String, model: String) {
+    init(apiKey: String, model: String, session: URLSession = .shared) {
         self.apiKey = apiKey
         self.model = model
+        self.session = session
     }
 
-    func stream(systemPrompt: String, userMessage: String) -> AsyncThrowingStream<String, Error> {
+    func stream(
+        systemPrompt: String,
+        userMessage: String,
+        options: AICompletionOptions = .default
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -28,16 +34,19 @@ final class AnthropicClient: AIClient {
 
                     var body: [String: Any] = [
                         "model": model,
-                        "max_tokens": 4096,
+                        "max_tokens": options.maxTokens,
                         "stream": true,
                         "messages": messages,
                     ]
+                    if let temperature = options.temperature {
+                        body["temperature"] = temperature
+                    }
                     if !systemPrompt.isEmpty {
                         body["system"] = systemPrompt
                     }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-                    let (bytes, response) = try await URLSession.shared.bytes(for: request)
+                    let (bytes, response) = try await session.bytes(for: request)
                     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                     guard status == 200 else {
                         var errorBody = ""

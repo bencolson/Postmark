@@ -7,28 +7,42 @@ final class CategoryExecutor {
     private let client: AIClient?
     private let draftPrompt: String?
     private let forwarder: SiloForwarder
+    private let runner: MailScriptRunning
 
-    init(client: AIClient?, draftPrompt: String?, forwarder: SiloForwarder = SiloForwarder()) {
+    init(
+        client: AIClient?,
+        draftPrompt: String?,
+        forwarder: SiloForwarder = SiloForwarder(),
+        runner: MailScriptRunning = LiveMailScriptRunner()
+    ) {
         self.client = client
         self.draftPrompt = draftPrompt
         self.forwarder = forwarder
+        self.runner = runner
     }
 
     struct Result {
         let attempted: Bool
+        let didForward: Bool
         let errors: [String]
     }
 
-    func execute(rule: Rule, message: MailMessage, includeBodyPDF: Bool = true) async -> Result {
+    func execute(
+        rule: Rule,
+        message: MailMessage,
+        includeBodyPDF: Bool = true,
+        canForward: Bool = true
+    ) async -> Result {
         var errors: [String] = []
         var attempted = false
+        var didForward = false
 
         let action = rule.action
 
         if let move = action.move {
             attempted = true
             do {
-                let r = try await MailBridge.executeAppleScript(MailScripts.moveMessage(messageID: message.id, to: move))
+                let r = try await runner.run(MailScripts.moveMessage(messageID: message.id, to: move))
                 if r == "NOTFOUND" {
                     await ActivityLog.shared.record("Message not found — move skipped", kind: .action, level: .warn, messageID: message.id)
                 } else if r != "OK" {
@@ -46,7 +60,7 @@ final class CategoryExecutor {
         if action.markRead == true {
             attempted = true
             do {
-                let r = try await MailBridge.executeAppleScript(MailScripts.markRead(messageID: message.id))
+                let r = try await runner.run(MailScripts.markRead(messageID: message.id))
                 if r == "NOTFOUND" {
                     await ActivityLog.shared.record("Message not found — mark-read skipped", kind: .action, level: .warn, messageID: message.id)
                 } else if r != "OK" {
@@ -74,28 +88,68 @@ final class CategoryExecutor {
         }
 
         if let forwardTo = action.forwardTo?.trimmingCharacters(in: .whitespacesAndNewlines), !forwardTo.isEmpty {
-            attempted = true
-            await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
-            let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
-            outcome.errors.forEach { errors.append($0) }
+            if canForward {
+                attempted = true
+                await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
+                let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
+                didForward = outcome.sent
+                outcome.errors.forEach { errors.append($0) }
+            } else {
+                errors.append("forward skipped — auto-forward cap (per-run or hourly) reached")
+                await ActivityLog.shared.record(
+                    "Rule forward to <\(forwardTo)> skipped — auto-forward cap (per-run or hourly) reached",
+                    kind: .silo,
+                    level: .warn,
+                    messageID: message.id
+                )
+            }
         }
 
-        return Result(attempted: attempted, errors: errors)
+        return Result(attempted: attempted, didForward: didForward, errors: errors)
     }
 
     private func draftReply(message: MailMessage, using client: AIClient, prompt: String, errors: inout [String]) async {
+        guard MailPoller.isValidEmailAddress(message.fromEmail) else {
+            errors.append("draftReply: invalid sender address — draft skipped")
+            await ActivityLog.shared.record(
+                "Draft skipped — sender address is invalid: \(message.fromEmail)",
+                kind: .action,
+                level: .warn,
+                messageID: message.id
+            )
+            return
+        }
         let bodyExcerpt = String(message.body.prefix(500))
-        // n8n's AI Agent sends the *entire* prompt+tended message as one block.
-        // `draftPrompt` is that prompt with a {{body}} slot; substitute and send
-        // as a single user message (empty system prompt, matching n8n).
-        let userMessage = prompt.replacingOccurrences(of: "{{body}}", with: bodyExcerpt)
+        let prepared = PromptGuard.prepare(
+            instructions: prompt,
+            taskHeader: "Draft a reply to the incoming email below.",
+            untrustedFields: [
+                ("Subject", message.subject),
+                ("From Name", message.fromName),
+                ("From Email", message.fromEmail),
+                ("Body", bodyExcerpt),
+            ]
+        )
         do {
-            let raw = try await client.complete(systemPrompt: "", userMessage: userMessage)
-            let reply = extractSuggestedReply(raw) ?? raw
+            let raw = try await client.complete(
+                systemPrompt: prepared.systemPrompt,
+                userMessage: prepared.userMessage,
+                options: AICompletionOptions(maxTokens: 1024, temperature: nil)
+            )
+            guard let reply = Self.extractSuggestedReply(raw) else {
+                errors.append("draftReply: model output did not match expected JSON format — draft skipped")
+                await ActivityLog.shared.record(
+                    "Draft skipped — model output was not valid JSON with suggested_reply",
+                    kind: .action,
+                    level: .warn,
+                    messageID: message.id
+                )
+                return
+            }
             let subject = message.subject.hasPrefix("Re: ") || message.subject.uppercased().hasPrefix("RE:")
                 ? message.subject
                 : "Re: \(message.subject)"
-            _ = try await MailBridge.executeAppleScript(
+            _ = try await runner.run(
                 MailScripts.createDraft(to: message.fromEmail, subject: subject, body: reply)
             )
             await ActivityLog.shared.record("Draft created to <\(message.fromEmail)>", kind: .action, messageID: message.id)
@@ -105,13 +159,19 @@ final class CategoryExecutor {
         }
     }
 
-    /// Parse `{"suggested_reply": "..."}` out of the LLM response; return nil if
-    /// the shape doesn't match so the raw text is drafted instead.
-    private func extractSuggestedReply(_ text: String) -> String? {
-        guard let data = text.data(using: .utf8),
+    /// Strict parser for `{"suggested_reply": "..."}`. Unwraps an optional
+    /// fenced JSON block, requires a non-empty string within a sane length cap,
+    /// and returns nil on any unexpected/free-form output so callers fail closed
+    /// instead of drafting unparsed LLM text.
+    static func extractSuggestedReply(_ text: String) -> String? {
+        let cleaned = LLMOutput.unwrapJSONCodeFence(text)
+        guard let data = cleaned.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let reply = json["suggested_reply"] as? String
         else { return nil }
-        return reply
+        let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 10_000 else { return nil }
+        return trimmed
     }
+
 }
