@@ -102,7 +102,7 @@ See [docs/RELEASING.md](docs/RELEASING.md) for the versioning, signing, and Spar
 
 `make test` runs the `PostmarkTests` target: unit tests for the MIME parser, prompt isolation, output parsing, AI clients (HTTP stubbed), sanitisers and stores, plus end-to-end triage runs against a fake Mail and a scripted model. The tests need no Mail account, Keychain entries, API keys or network, and they never touch `~/Library/Application Support/Postmark`: under XCTest, `AppPaths` redirects all files to a temp folder. CI runs the suite and an Xcode build on every pull request.
 
-Tests named `testKnownGap_…` record known parser limitations with `XCTExpectFailure`. When one of them starts failing, the gap has been fixed: drop the `XCTExpectFailure` line.
+To pin a known limitation you aren't fixing yet, add a `testKnownGap_…` test that asserts the correct behaviour inside `XCTExpectFailure`. It will start failing once the gap is fixed; then drop the `XCTExpectFailure` line.
 
 ## Credits & License
 
