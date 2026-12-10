@@ -142,3 +142,13 @@ extension Notifier: UNUserNotificationCenterDelegate {
         }
     }
 }
+
+/// The notification surface triage needs, so tests can capture alerts instead
+/// of touching UNUserNotificationCenter (which requires an app bundle).
+@MainActor
+protocol TriageNotifying: AnyObject {
+    func setQuietHours(_ qh: QuietHours?)
+    func postErrors(_ errors: [String], title: String?)
+}
+
+extension Notifier: TriageNotifying {}
