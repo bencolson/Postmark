@@ -35,7 +35,7 @@ final class RulesStore {
                 baseURL: nil
             ),
             classifier: ClassifierConfig(
-                prompt: "Categorize this email as ONE of: lead, receipt, low-priority, other.\n\nEmail subject: {{subject}}\nFrom: {{fromName}} <{{fromEmail}}>\nBody: {{body}}\n\nCategory:"
+                prompt: "Categorize this email as ONE of: lead, receipt, low-priority, other. Reply with only the category word."
             ),
             rules: [
                 Rule(
@@ -46,7 +46,7 @@ final class RulesStore {
                         move: nil,
                         leave: true,
                         draftReply: true,
-                        draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}\n\n{{body}}"
+                        draftPrompt: "Draft a concise, polite reply to this enquiry.\n\nOutput valid JSON:\n{\n  \"suggested_reply\": \"...\"\n}"
                     )
                 ),
                 Rule(

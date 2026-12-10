@@ -20,9 +20,15 @@ final class AttachmentClassifier {
             return "\(idx + 1). filename: \"\(att.name)\", type: \(type)"
         }.joined(separator: "\n")
 
+        let prepared = preparePrompt(
+            for: message,
+            bodyExcerpt: String(message.body.prefix(1000)),
+            attachments: list,
+            taskHeader: "Classify each attachment listed in the email below."
+        )
         let raw = try await client.complete(
-            systemPrompt: "",
-            userMessage: userMessage(for: message, bodyExcerpt: String(message.body.prefix(1000)), attachments: list)
+            systemPrompt: prepared.systemPrompt,
+            userMessage: prepared.userMessage
         )
 
         let results = parseResponse(raw, attachments: message.attachments)
@@ -45,22 +51,38 @@ final class AttachmentClassifier {
         let list = "1. filename: \"\(Self.bodyDocFilename)\", type: application/pdf "
             + "(this is the email body itself, rendered to PDF — the email has no separate document attached; "
             + "judge it from the email body excerpt above)"
+        let prepared = preparePrompt(
+            for: message,
+            bodyExcerpt: String(text.prefix(4000)),
+            attachments: list,
+            taskHeader: "Classify whether the email body below is itself a production document."
+        )
         let raw = try await client.complete(
-            systemPrompt: "",
-            userMessage: userMessage(for: message, bodyExcerpt: String(text.prefix(4000)), attachments: list)
+            systemPrompt: prepared.systemPrompt,
+            userMessage: prepared.userMessage
         )
         let entry = parseResponse(raw, attachments: []).first { $0.filename == Self.bodyDocFilename }
         return (entry?.category ?? "skip", entry?.date)
     }
 
-    private func userMessage(for message: MailMessage, bodyExcerpt: String, attachments list: String) -> String {
-        prompt
-            .replacingOccurrences(of: "{{receivedDate}}", with: ISO8601DateFormatter().string(from: message.date))
-            .replacingOccurrences(of: "{{subject}}", with: message.subject)
-            .replacingOccurrences(of: "{{fromName}}", with: message.fromName)
-            .replacingOccurrences(of: "{{fromEmail}}", with: message.fromEmail)
-            .replacingOccurrences(of: "{{bodyExcerpt}}", with: bodyExcerpt)
-            .replacingOccurrences(of: "{{attachments}}", with: list.isEmpty ? "(none)" : list)
+    private func preparePrompt(
+        for message: MailMessage,
+        bodyExcerpt: String,
+        attachments list: String,
+        taskHeader: String
+    ) -> PromptGuard.PreparedPrompt {
+        PromptGuard.prepare(
+            instructions: prompt,
+            taskHeader: taskHeader,
+            untrustedFields: [
+                ("Email Received Date", ISO8601DateFormatter().string(from: message.date)),
+                ("Subject", message.subject),
+                ("From Name", message.fromName),
+                ("From Email", message.fromEmail),
+                ("Body Excerpt", bodyExcerpt),
+                ("Attachments", list.isEmpty ? "(none)" : list),
+            ]
+        )
     }
 
     private func parseResponse(_ raw: String, attachments: [MailAttachment]) -> [(filename: String, category: String, date: String?)] {

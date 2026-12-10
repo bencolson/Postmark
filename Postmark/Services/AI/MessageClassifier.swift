@@ -26,13 +26,21 @@ final class MessageClassifier {
             message.body = try await poller.body(for: message.id)
         }
         let bodyExcerpt = String(message.body.prefix(500))
-        let userMessage = prompt
-            .replacingOccurrences(of: "{{subject}}", with: message.subject)
-            .replacingOccurrences(of: "{{fromName}}", with: message.fromName)
-            .replacingOccurrences(of: "{{fromEmail}}", with: message.fromEmail)
-            .replacingOccurrences(of: "{{body}}", with: bodyExcerpt)
+        let prepared = PromptGuard.prepare(
+            instructions: prompt,
+            taskHeader: "Classify the email below into a single category ID.",
+            untrustedFields: [
+                ("Subject", message.subject),
+                ("From Name", message.fromName),
+                ("From Email", message.fromEmail),
+                ("Body", bodyExcerpt),
+            ]
+        )
 
-        let raw = try await client.complete(systemPrompt: "", userMessage: userMessage)
+        let raw = try await client.complete(
+            systemPrompt: prepared.systemPrompt,
+            userMessage: prepared.userMessage
+        )
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
 

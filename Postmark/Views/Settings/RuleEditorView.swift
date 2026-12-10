@@ -39,16 +39,12 @@ struct RuleEditorView: View {
     @State private var isSyncingInspector = false
 
     private static let defaultDraftPrompt = """
-    Draft a concise, polite reply to the email below.
+    Draft a concise, polite reply to the incoming email.
 
     Output valid JSON only:
     {
       "suggested_reply": "Draft reply here"
     }
-
-    Here is the message:
-
-    {{body}}
     """
 
     var body: some View {
@@ -463,7 +459,7 @@ struct RuleEditorView: View {
 
                     if currentAction?.draftReply == true {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Reply prompt (supports {{body}})")
+                            Text("Reply instructions (email content is automatically supplied in an isolated data block)")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
 
@@ -557,7 +553,7 @@ struct RuleEditorView: View {
                                 }
                             }
 
-                            Text("Variables: {{subject}}, {{fromName}}, {{fromEmail}}, {{body}}")
+                            Text("Sent as system instructions; email subject, sender, and body are supplied automatically in an isolated untrusted-data block.")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
 
@@ -579,7 +575,7 @@ struct RuleEditorView: View {
 
                     InspectorCard(title: "Attachment Classifier Prompt") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Returns a JSON array of {filename, category, date}. Variables: {{receivedDate}}, {{subject}}, {{fromName}}, {{fromEmail}}, {{bodyExcerpt}}, {{attachments}}")
+                            Text("Returns a JSON array of {filename, category, date}. Email metadata and attachment list are supplied automatically in an isolated untrusted-data block.")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.secondary)
 
