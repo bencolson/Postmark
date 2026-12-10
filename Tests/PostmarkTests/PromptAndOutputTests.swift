@@ -91,3 +91,14 @@ final class LLMOutputTests: XCTestCase {
         XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("text ```[1]```"), "text ```[1]```", "prose is left alone")
     }
 }
+
+final class LLMOutputLineEndingTests: XCTestCase {
+    func testCRLFFences() {
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json\r\n[1]\r\n```"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```\r\n[1]\r\n```"), "[1]")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```JSON\r\n{\"a\":\r\n1}\r\n```"), "{\"a\":\r\n1}")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json \r\n[1]\r\n```"), "[1]", "trailing space after the info string")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```jsonc\r\n[1]\r\n```"), "[1]", "whole info string dropped, not just a json prefix")
+        XCTAssertEqual(LLMOutput.unwrapJSONCodeFence("```json5\n[1]\n```"), "[1]")
+    }
+}

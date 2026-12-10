@@ -16,10 +16,12 @@ enum LLMOutput {
         else { return trimmed }
 
         var inner = String(trimmed.dropFirst(fenceLength).dropLast(fenceLength))
-        if let newline = inner.firstIndex(of: "\n") {
+        // `isNewline` matches CRLF too: in Swift "\r\n" is one Character, which
+        // `firstIndex(of: "\n")` would miss.
+        if let newline = inner.firstIndex(where: \.isNewline) {
             // Drop an info string such as "json" on the opening line.
-            let info = inner[..<newline].trimmingCharacters(in: .whitespaces)
-            if info.allSatisfy({ $0.isLetter }) {
+            let info = inner[..<newline].trimmingCharacters(in: .whitespacesAndNewlines)
+            if info.allSatisfy({ $0.isLetter || $0.isNumber }) {
                 inner = String(inner[inner.index(after: newline)...])
             }
         } else if inner.lowercased().hasPrefix("json") {
