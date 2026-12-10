@@ -77,6 +77,8 @@ final class TriageCoordinator {
         var results: [TriageResult] = []
         var byCategory: [String: Int] = [:]
         var forwardedCount = 0
+        var forwardsSentThisRun = 0
+        let maxForwardsPerRun = rules.attachment.forward.maxForwardsPerRunOrDefault
         var skipped = 0
         var errors: [String] = []
 
@@ -123,6 +125,7 @@ final class TriageCoordinator {
                     let resolved = try await MailBridge.resolveMessage(for: message.id)
                     message.attachments = resolved.attachments
                     message.bodyPart = resolved.body
+                    message.headerFlags = resolved.headerFlags
                     message.attachmentsResolved = true
                     ActivityLog.shared.record(
                         "Resolved \(message.attachments.count) attachment(s) from MIME source",
@@ -152,89 +155,137 @@ final class TriageCoordinator {
 
             // 2. Attachment pass — runs for every message with attachments,
             //    independent of the message category (mirrors n8n's branch).
+            //    Auto-submitted / junk-precedence messages (OOO, bounces) are
+            //    excluded from automatic Silo forwarding.
             if !message.attachments.isEmpty {
-                do {
-                    let classified = try await attachmentClassifier.classify(message: message)
-                    attachmentDocFound = classified.contains { rules.attachment.forward.onlyTypes.contains($0.category) }
-                    if actingEnabled {
-                        let toForward = classified.compactMap { entry -> (MailAttachment, String)? in
-                            guard let att = message.attachments.first(where: { $0.name == entry.filename }) else { return nil }
-                            return (att, entry.category)
+                if message.headerFlags.isAutoSubmitted {
+                    ActivityLog.shared.record(
+                        "Attachment pass skipped — auto-submitted/junk headers detected",
+                        kind: .silo,
+                        level: .debug,
+                        messageID: message.id
+                    )
+                } else {
+                    do {
+                        let classified = try await attachmentClassifier.classify(message: message)
+                        attachmentDocFound = classified.contains { rules.attachment.forward.onlyTypes.contains($0.category) }
+                        if actingEnabled {
+                            if attachmentDocFound && forwardsSentThisRun >= maxForwardsPerRun {
+                                resultErrors.append("Silo forward skipped — per-run cap (\(maxForwardsPerRun)) reached")
+                                ActivityLog.shared.record(
+                                    "Silo forward skipped — per-run auto-forward cap (\(maxForwardsPerRun)) reached",
+                                    kind: .silo,
+                                    level: .warn,
+                                    messageID: message.id
+                                )
+                            } else {
+                                let toForward = classified.compactMap { entry -> (MailAttachment, String)? in
+                                    guard let att = message.attachments.first(where: { $0.name == entry.filename }) else { return nil }
+                                    return (att, entry.category)
+                                }
+                                let outcome = await forwarder.forward(
+                                    message: message,
+                                    toForward: toForward,
+                                    address: stores.siloAddress,
+                                    onlyTypes: rules.attachment.forward.onlyTypes,
+                                    includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault
+                                )
+                                forwarded = outcome.forwarded
+                                forwardedCount += outcome.forwarded.count
+                                if !outcome.forwarded.isEmpty {
+                                    forwardsSentThisRun += 1
+                                }
+                                outcome.errors.forEach { resultErrors.append($0) }
+                            }
+                        } else {
+                            // Dry-run: log which attachments *would* have gone.
+                            forwarded = classified
+                                .filter { rules.attachment.forward.onlyTypes.contains($0.category) }
+                                .map(\.category)
+                            ActivityLog.shared.record(
+                                "Dry-run: would forward \(forwarded.isEmpty ? "nothing" : forwarded.joined(separator: ", ")) to Silo",
+                                kind: .silo,
+                                messageID: message.id
+                            )
                         }
-                        let outcome = await forwarder.forward(
-                            message: message,
-                            toForward: toForward,
-                            address: stores.siloAddress,
-                            onlyTypes: rules.attachment.forward.onlyTypes,
-                            includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault
-                        )
-                        forwarded = outcome.forwarded
-                        forwardedCount += outcome.forwarded.count
-                        outcome.errors.forEach { resultErrors.append($0) }
-                    } else {
-                        // Dry-run: log which attachments *would* have gone.
-                        forwarded = classified
-                            .filter { rules.attachment.forward.onlyTypes.contains($0.category) }
-                            .map(\.category)
+                    } catch {
+                        resultErrors.append("attachments: \(error.localizedDescription)")
                         ActivityLog.shared.record(
-                            "Dry-run: would forward \(forwarded.isEmpty ? "nothing" : forwarded.joined(separator: ", ")) to Silo",
+                            "Attachment pass failed: \(error.localizedDescription)",
                             kind: .silo,
+                            level: .error,
                             messageID: message.id
                         )
                     }
-                } catch {
-                    resultErrors.append("attachments: \(error.localizedDescription)")
-                    ActivityLog.shared.record(
-                        "Attachment pass failed: \(error.localizedDescription)",
-                        kind: .silo,
-                        level: .error,
-                        messageID: message.id
-                    )
                 }
             }
 
             // 2b. Body-document pass — an inline-HTML call sheet has no
             //     attachment, so step 2 never sees it. A keyword pre-filter
             //     gates one extra classifier call that judges the body itself.
+            //     Bulk/mailing-list and auto-submitted messages are skipped so
+            //     newsletters/marketing mail cannot trigger body-doc forwards.
             let bodyDocs = rules.attachment.bodyDocsOrDefault
             if bodyDocs.modeValue != .off, !attachmentDocFound,
                let bodyPart = message.bodyPart, !bodyPart.isEmpty {
-                let text = BodyDocDetector.plainText(of: message)
-                let hits = BodyDocDetector.matches(subject: message.subject, text: text, keywords: bodyDocs.keywords)
-                if hits.count >= max(1, bodyDocs.minKeywordHits) {
-                    let live = actingEnabled && bodyDocs.modeValue == .live
-                    do {
-                        let verdict = try await attachmentClassifier.classifyBody(message: message, text: text)
-                        let eligible = rules.attachment.forward.onlyTypes.contains(verdict.category)
-                        let dateNote = verdict.date.map { ", date \($0)" } ?? ""
-                        if eligible && live {
-                            let outcome = await forwarder.forwardBodyDocument(
-                                message: message,
-                                category: verdict.category,
-                                address: stores.siloAddress
-                            )
-                            forwarded += outcome.forwarded
-                            forwardedCount += outcome.forwarded.count
-                            outcome.errors.forEach { resultErrors.append($0) }
-                        } else {
+                if message.headerFlags.isBulkOrAutomated {
+                    ActivityLog.shared.record(
+                        "Body-doc pass skipped — bulk/auto-submitted mail headers detected",
+                        kind: .silo,
+                        level: .debug,
+                        messageID: message.id
+                    )
+                } else {
+                    let text = BodyDocDetector.plainText(of: message)
+                    let hits = BodyDocDetector.matches(subject: message.subject, text: text, keywords: bodyDocs.keywords)
+                    if hits.count >= max(1, bodyDocs.minKeywordHits) {
+                        let live = actingEnabled && bodyDocs.modeValue == .live
+                        do {
+                            let verdict = try await attachmentClassifier.classifyBody(message: message, text: text)
+                            let eligible = rules.attachment.forward.onlyTypes.contains(verdict.category)
+                            let dateNote = verdict.date.map { ", date \($0)" } ?? ""
+                            if eligible && live {
+                                if forwardsSentThisRun >= maxForwardsPerRun {
+                                    resultErrors.append("body-doc forward skipped — per-run cap (\(maxForwardsPerRun)) reached")
+                                    ActivityLog.shared.record(
+                                        "Body-doc forward skipped — per-run auto-forward cap (\(maxForwardsPerRun)) reached",
+                                        kind: .silo,
+                                        level: .warn,
+                                        messageID: message.id
+                                    )
+                                } else {
+                                    let outcome = await forwarder.forwardBodyDocument(
+                                        message: message,
+                                        category: verdict.category,
+                                        address: stores.siloAddress
+                                    )
+                                    forwarded += outcome.forwarded
+                                    forwardedCount += outcome.forwarded.count
+                                    if !outcome.forwarded.isEmpty {
+                                        forwardsSentThisRun += 1
+                                    }
+                                    outcome.errors.forEach { resultErrors.append($0) }
+                                }
+                            } else {
+                                ActivityLog.shared.record(
+                                    eligible
+                                        ? "Body-doc dry-run: would forward message body as \(verdict.category)\(dateNote) to Silo — keywords: \(hits.joined(separator: ", "))"
+                                        : "Body-doc: body classified \(verdict.category), not forwarded — keywords: \(hits.joined(separator: ", "))",
+                                    kind: .silo,
+                                    messageID: message.id
+                                )
+                            }
+                        } catch {
+                            // In shadow the failure is only logged: it must not add
+                            // digest errors for a pass that sends nothing anyway.
+                            if live { resultErrors.append("body doc: \(error.localizedDescription)") }
                             ActivityLog.shared.record(
-                                eligible
-                                    ? "Body-doc dry-run: would forward message body as \(verdict.category)\(dateNote) to Silo — keywords: \(hits.joined(separator: ", "))"
-                                    : "Body-doc: body classified \(verdict.category), not forwarded — keywords: \(hits.joined(separator: ", "))",
+                                "Body-doc pass failed: \(error.localizedDescription)",
                                 kind: .silo,
+                                level: live ? .error : .warn,
                                 messageID: message.id
                             )
                         }
-                    } catch {
-                        // In shadow the failure is only logged: it must not add
-                        // digest errors for a pass that sends nothing anyway.
-                        if live { resultErrors.append("body doc: \(error.localizedDescription)") }
-                        ActivityLog.shared.record(
-                            "Body-doc pass failed: \(error.localizedDescription)",
-                            kind: .silo,
-                            level: live ? .error : .warn,
-                            messageID: message.id
-                        )
                     }
                 }
             }
@@ -245,8 +296,12 @@ final class TriageCoordinator {
                 let outcome = await executor.execute(
                     rule: actionRule,
                     message: message,
-                    includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault
+                    includeBodyPDF: rules.attachment.forward.includeBodyPDFOrDefault,
+                    canForward: forwardsSentThisRun < maxForwardsPerRun
                 )
+                if outcome.didForward {
+                    forwardsSentThisRun += 1
+                }
                 outcome.errors.forEach { resultErrors.append($0) }
                 ActivityLog.shared.record(
                     "Route: \(actionRule.id) (\(actionRule.label))",

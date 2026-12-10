@@ -43,7 +43,7 @@ final class MailPoller {
             let epoch = Double(String(fields[3])).flatMap { Date(timeIntervalSince1970: $0) } ?? Date()
             let mailbox = String(fields[4])
             let attachments = parseAttachments(String(fields[5]))
-            let (name, email) = parseSender(sender)
+            let (name, email) = Self.parseSender(sender)
             let msg = MailMessage(
                 id: id,
                 sender: sender,
@@ -72,18 +72,50 @@ final class MailPoller {
     }
 
     /// Apple Mail's `sender` returns "Name <addr>" or "addr (Name)" or "addr".
-    private func parseSender(_ raw: String) -> (name: String, email: String) {
+    /// Uses the LAST `<...>` pair per RFC 5322 so a spoofed display name like
+    /// `"Victim <victim@example.com>" <attacker@evil.com>` cannot hijack the
+    /// extracted reply address.
+    static func parseSender(_ raw: String) -> (name: String, email: String) {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let lt = s.firstIndex(of: "<"), let gt = s.firstIndex(of: ">"), lt < gt {
-            let email = String(s[s.index(after: lt)..<gt])
-            let name = s[..<lt].trimmingCharacters(in: .whitespaces)
+        if let lt = s.lastIndex(of: "<"),
+           let gt = s[lt...].firstIndex(of: ">"),
+           lt < gt {
+            let email = String(s[s.index(after: lt)..<gt]).trimmingCharacters(in: .whitespacesAndNewlines)
+            var name = String(s[..<lt]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.count >= 2, name.first == "\"", name.last == "\"" {
+                name = String(name.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            }
             return (name.isEmpty ? email : name, email)
         }
-        if let lp = s.firstIndex(of: "("), let rp = s.firstIndex(of: ")"), lp < rp {
-            let name = String(s[s.index(after: lp)..<rp])
-            let email = s[..<lp].trimmingCharacters(in: .whitespaces)
-            return (name, email)
+        if let lp = s.lastIndex(of: "("),
+           let rp = s[lp...].firstIndex(of: ")"),
+           lp < rp {
+            let name = String(s[s.index(after: lp)..<rp]).trimmingCharacters(in: .whitespaces)
+            let email = String(s[..<lp]).trimmingCharacters(in: .whitespaces)
+            return (name.isEmpty ? email : name, email)
         }
         return (s, s)
+    }
+
+    /// Strict sanity check for a single email address before addressing drafts
+    /// or forwards: rejects whitespace, control chars, angle brackets, commas,
+    /// semicolons, and malformed local/domain parts.
+    static func isValidEmailAddress(_ address: String) -> Bool {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 254 else { return false }
+        for scalar in trimmed.unicodeScalars {
+            if scalar.value <= 0x20 || scalar.value == 0x7F { return false }
+            if "<>,;\"\\".unicodeScalars.contains(scalar) { return false }
+        }
+        let parts = trimmed.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return false }
+        let local = parts[0]
+        let domain = parts[1]
+        guard !local.isEmpty, local.count <= 64,
+              !domain.isEmpty, domain.contains("."),
+              !domain.hasPrefix("."), !domain.hasSuffix("."),
+              !domain.contains("..")
+        else { return false }
+        return true
     }
 }

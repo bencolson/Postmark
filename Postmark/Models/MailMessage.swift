@@ -28,4 +28,7 @@ struct MailMessage: Identifiable {
     /// resolution so the forwarder can render the body to a PDF without a second
     /// `source of m` fetch. Nil until `MailBridge.resolveMessage` runs.
     var bodyPart: MIMEParser.MessageBody?
+    /// Header-level bulk/automated flags parsed from top-level RFC822 headers
+    /// during `MailBridge.resolveMessage`. Used to guard auto-forwarding paths.
+    var headerFlags: MIMEParser.MessageHeaderFlags = .none
 }

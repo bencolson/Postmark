@@ -147,6 +147,13 @@ struct ForwardConfig: Codable, Equatable {
     var includeBodyPDF: Bool? = nil
 
     var includeBodyPDFOrDefault: Bool { includeBodyPDF ?? true }
+
+    /// Maximum number of auto-forwarded emails Postmark will send during a single
+    /// triage sweep (across Silo attachments, body docs, and per-rule forwards).
+    /// Optional so pre-existing rule files decode cleanly (defaulting to 10).
+    var maxForwardsPerRun: Int? = nil
+
+    var maxForwardsPerRunOrDefault: Int { max(1, maxForwardsPerRun ?? 10) }
 }
 
 /// A single message's triage outcome, for the digest and the analysis store.

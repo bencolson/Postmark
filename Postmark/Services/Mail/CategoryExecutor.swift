@@ -16,12 +16,19 @@ final class CategoryExecutor {
 
     struct Result {
         let attempted: Bool
+        let didForward: Bool
         let errors: [String]
     }
 
-    func execute(rule: Rule, message: MailMessage, includeBodyPDF: Bool = true) async -> Result {
+    func execute(
+        rule: Rule,
+        message: MailMessage,
+        includeBodyPDF: Bool = true,
+        canForward: Bool = true
+    ) async -> Result {
         var errors: [String] = []
         var attempted = false
+        var didForward = false
 
         let action = rule.action
 
@@ -74,16 +81,39 @@ final class CategoryExecutor {
         }
 
         if let forwardTo = action.forwardTo?.trimmingCharacters(in: .whitespacesAndNewlines), !forwardTo.isEmpty {
-            attempted = true
-            await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
-            let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
-            outcome.errors.forEach { errors.append($0) }
+            if canForward {
+                attempted = true
+                await ActivityLog.shared.record("Forwarding message + attachments to <\(forwardTo)>", kind: .silo, messageID: message.id)
+                let outcome = await forwarder.forwardWholeMessage(message: message, to: forwardTo, includeBodyPDF: includeBodyPDF)
+                if outcome.errors.isEmpty {
+                    didForward = true
+                }
+                outcome.errors.forEach { errors.append($0) }
+            } else {
+                errors.append("forward skipped — per-run auto-forward cap reached")
+                await ActivityLog.shared.record(
+                    "Rule forward to <\(forwardTo)> skipped — per-run auto-forward cap reached",
+                    kind: .silo,
+                    level: .warn,
+                    messageID: message.id
+                )
+            }
         }
 
-        return Result(attempted: attempted, errors: errors)
+        return Result(attempted: attempted, didForward: didForward, errors: errors)
     }
 
     private func draftReply(message: MailMessage, using client: AIClient, prompt: String, errors: inout [String]) async {
+        guard MailPoller.isValidEmailAddress(message.fromEmail) else {
+            errors.append("draftReply: invalid sender address — draft skipped")
+            await ActivityLog.shared.record(
+                "Draft skipped — sender address is invalid: \(message.fromEmail)",
+                kind: .action,
+                level: .warn,
+                messageID: message.id
+            )
+            return
+        }
         let bodyExcerpt = String(message.body.prefix(500))
         let prepared = PromptGuard.prepare(
             instructions: prompt,

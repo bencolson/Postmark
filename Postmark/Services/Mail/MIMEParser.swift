@@ -31,6 +31,17 @@ enum MIMEParser {
         }
     }
 
+    /// Top-level RFC822 header signals identifying automated or bulk/list mail
+    /// (RFC 3834 `Auto-Submitted`, `Precedence`, `List-Unsubscribe`, `List-Id`).
+    struct MessageHeaderFlags: Equatable {
+        var isAutoSubmitted: Bool = false
+        var isMailingList: Bool = false
+
+        var isBulkOrAutomated: Bool { isAutoSubmitted || isMailingList }
+
+        static let none = MessageHeaderFlags()
+    }
+
     fileprivate struct Part {
         var contentType = "text/plain"
         var boundary: String?
@@ -61,6 +72,40 @@ enum MIMEParser {
         var result = MessageBody()
         collectBody(from: Part(parsing: normalized), into: &result)
         return result
+    }
+
+    /// Extract top-level bulk/auto-submitted flags from a raw RFC822 message.
+    /// Inspects ONLY the top-level message headers (never MIME subparts).
+    static func headerFlags(source: String) -> MessageHeaderFlags {
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
+        let (headerRows, _) = headersAndBody(normalized)
+        var flags = MessageHeaderFlags()
+        for line in logicalLines(headerRows) {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { continue }
+            switch key {
+            case "auto-submitted":
+                // RFC 3834: "no" explicitly indicates human-generated mail;
+                // anything else (auto-generated, auto-replied, auto-notified) is automated.
+                if value.lowercased() != "no" {
+                    flags.isAutoSubmitted = true
+                }
+            case "precedence":
+                let lowered = value.lowercased()
+                if lowered == "junk" {
+                    flags.isAutoSubmitted = true
+                } else if lowered == "bulk" || lowered == "list" {
+                    flags.isMailingList = true
+                }
+            case "list-unsubscribe", "list-id":
+                flags.isMailingList = true
+            default:
+                break
+            }
+        }
+        return flags
     }
 
     // MARK: - Tree walk

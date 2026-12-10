@@ -65,6 +65,7 @@
     "forward": {
       "to": "REPLACE_WITH_YOUR_Silo_INBOUND_ADDRESS",
       "includeBodyPDF": true,
+      "maxForwardsPerRun": 10,
       "onlyTypes": [
         "Call Sheets",
         "Movement Orders",
