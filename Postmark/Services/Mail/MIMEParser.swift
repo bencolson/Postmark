@@ -428,9 +428,7 @@ enum MIMEParser {
             let charset = ns.substring(with: match.range(at: 1)).split(separator: "*").first.map(String.init) ?? ""
             let mode = ns.substring(with: match.range(at: 2)).uppercased()
             let text = ns.substring(with: match.range(at: 3))
-            let bytes: Data? = mode == "B"
-                ? Data(base64Encoded: text, options: [.ignoreUnknownCharacters])
-                : qEncodedWordDecoded(text)
+            let bytes: Data? = mode == "B" ? bEncodedWordDecoded(text) : qEncodedWordDecoded(text)
             if let bytes, let encoding = stringEncoding(forCharset: charset), let decoded = String(data: bytes, encoding: encoding) {
                 result += decoded
                 previousWasEncodedWord = true
@@ -444,9 +442,42 @@ enum MIMEParser {
         return result
     }
 
-    /// The "Q" encoding: quoted-printable with `_` meaning space.
-    private static func qEncodedWordDecoded(_ text: String) -> Data {
-        quotedPrintableDecoded(text.replacingOccurrences(of: "_", with: " "))
+    /// Strict "B" encoding: base64 alphabet only, padding optional. Any other
+    /// character makes the word undecodable (nil), so it is kept verbatim
+    /// rather than silently dropped.
+    private static func bEncodedWordDecoded(_ text: String) -> Data? {
+        let alphabet = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+        let unpadded = text.hasSuffix("==") ? text.dropLast(2) : text.hasSuffix("=") ? text.dropLast() : Substring(text)
+        guard unpadded.allSatisfy({ alphabet.contains($0) }) else { return nil }
+        let remainder = unpadded.count % 4
+        guard remainder != 1 else { return nil }
+        let padded = String(unpadded) + String(repeating: "=", count: remainder == 0 ? 0 : 4 - remainder)
+        return Data(base64Encoded: padded)
+    }
+
+    /// Strict "Q" encoding: quoted-printable with `_` meaning space. Every `=`
+    /// must start a valid `=XX` escape, or the word is undecodable (nil).
+    private static func qEncodedWordDecoded(_ text: String) -> Data? {
+        let bytes = Array(text.utf8)
+        var out = Data()
+        var i = 0
+        while i < bytes.count {
+            switch bytes[i] {
+            case 0x3D: // '='
+                guard i + 2 < bytes.count, let hi = hexValue(bytes[i + 1]), let lo = hexValue(bytes[i + 2]) else { return nil }
+                out.append((hi << 4) | lo)
+                i += 3
+            case 0x5F: // '_'
+                out.append(0x20)
+                i += 1
+            case 0x21...0x7E:
+                out.append(bytes[i])
+                i += 1
+            default:
+                return nil
+            }
+        }
+        return out
     }
 
     /// Extract parameters from a `;`-separated header value.

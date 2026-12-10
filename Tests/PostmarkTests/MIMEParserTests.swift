@@ -103,6 +103,14 @@ final class MIMEParserTests: XCTestCase {
     func testMalformedEncodedWordsAreLeftAlone() {
         XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?x-unknown?B?Zm9v?=.pdf""#), ["=?x-unknown?B?Zm9v?=.pdf"])
         XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="a =? b.pdf""#), ["a =? b.pdf"])
+        // Invalid payloads are kept verbatim, never deleted or half-decoded.
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="x=?utf-8?B?@@@?=.pdf""#), ["x=?utf-8?B?@@@?=.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?B?Q2Fs#bA==?=.pdf""#), ["=?utf-8?B?Q2Fs#bA==?=.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?Q?bad=ZZname?=.pdf""#), ["=?utf-8?Q?bad=ZZname?=.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?Q?trail=?=.pdf""#), ["=?utf-8?Q?trail=?=.pdf"])
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?B?/w==?=.pdf""#), ["=?utf-8?B?/w==?=.pdf"], "bytes invalid in the charset")
+        // Unpadded base64 is common and still accepted.
+        XCTAssertEqual(attachmentNames(disposition: #"attachment; filename="=?utf-8?B?Q2FsbA?=.pdf""#), ["Call.pdf"])
     }
 
     func testRFC2231Filenames() {
