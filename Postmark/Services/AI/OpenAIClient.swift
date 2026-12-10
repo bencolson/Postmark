@@ -15,7 +15,11 @@ final class OpenAIClient: AIClient {
         self.provider = provider
     }
 
-    func stream(systemPrompt: String, userMessage: String) -> AsyncThrowingStream<String, Error> {
+    func stream(
+        systemPrompt: String,
+        userMessage: String,
+        options: AICompletionOptions = .default
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -34,11 +38,15 @@ final class OpenAIClient: AIClient {
                         messages.append(["role": "system", "content": systemPrompt])
                     }
                     messages.append(["role": "user", "content": userMessage])
-                    let body: [String: Any] = [
+                    var body: [String: Any] = [
                         "model": model,
+                        "max_tokens": options.maxTokens ?? 1024,
                         "stream": true,
                         "messages": messages,
                     ]
+                    if let temperature = options.temperature {
+                        body["temperature"] = temperature
+                    }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)

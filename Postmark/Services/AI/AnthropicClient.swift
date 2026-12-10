@@ -11,7 +11,11 @@ final class AnthropicClient: AIClient {
         self.model = model
     }
 
-    func stream(systemPrompt: String, userMessage: String) -> AsyncThrowingStream<String, Error> {
+    func stream(
+        systemPrompt: String,
+        userMessage: String,
+        options: AICompletionOptions = .default
+    ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -28,10 +32,13 @@ final class AnthropicClient: AIClient {
 
                     var body: [String: Any] = [
                         "model": model,
-                        "max_tokens": 4096,
+                        "max_tokens": options.maxTokens ?? 1024,
                         "stream": true,
                         "messages": messages,
                     ]
+                    if let temperature = options.temperature {
+                        body["temperature"] = temperature
+                    }
                     if !systemPrompt.isEmpty {
                         body["system"] = systemPrompt
                     }

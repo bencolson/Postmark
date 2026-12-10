@@ -1,18 +1,37 @@
 import Foundation
 
+struct AICompletionOptions: Equatable {
+    var maxTokens: Int?
+    var temperature: Double?
+
+    static let `default` = AICompletionOptions(maxTokens: nil, temperature: nil)
+}
+
 protocol AIClient {
     var provider: AIProvider { get }
 
     /// Streams the assistant's reply as incremental text deltas. Each yielded
     /// chunk is new text to append to whatever has already been received.
-    func stream(systemPrompt: String, userMessage: String) -> AsyncThrowingStream<String, Error>
+    func stream(
+        systemPrompt: String,
+        userMessage: String,
+        options: AICompletionOptions
+    ) -> AsyncThrowingStream<String, Error>
 }
 
 extension AIClient {
+    func stream(systemPrompt: String, userMessage: String) -> AsyncThrowingStream<String, Error> {
+        stream(systemPrompt: systemPrompt, userMessage: userMessage, options: .default)
+    }
+
     /// Fallback for callers that want the full reply as one string.
-    func complete(systemPrompt: String, userMessage: String) async throws -> String {
+    func complete(
+        systemPrompt: String,
+        userMessage: String,
+        options: AICompletionOptions = .default
+    ) async throws -> String {
         var result = ""
-        for try await chunk in stream(systemPrompt: systemPrompt, userMessage: userMessage) {
+        for try await chunk in stream(systemPrompt: systemPrompt, userMessage: userMessage, options: options) {
             result += chunk
         }
         return result

@@ -26,9 +26,11 @@ final class AttachmentClassifier {
             attachments: list,
             taskHeader: "Classify each attachment listed in the email below."
         )
+        let maxTokens = min(2048, max(512, message.attachments.count * 64))
         let raw = try await client.complete(
             systemPrompt: prepared.systemPrompt,
-            userMessage: prepared.userMessage
+            userMessage: prepared.userMessage,
+            options: AICompletionOptions(maxTokens: maxTokens, temperature: 0)
         )
 
         let results = parseResponse(raw, attachments: message.attachments)
@@ -59,7 +61,8 @@ final class AttachmentClassifier {
         )
         let raw = try await client.complete(
             systemPrompt: prepared.systemPrompt,
-            userMessage: prepared.userMessage
+            userMessage: prepared.userMessage,
+            options: AICompletionOptions(maxTokens: 128, temperature: 0)
         )
         let entry = parseResponse(raw, attachments: []).first { $0.filename == Self.bodyDocFilename }
         return (entry?.category ?? "skip", entry?.date)
