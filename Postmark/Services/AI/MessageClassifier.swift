@@ -58,7 +58,7 @@ final class MessageClassifier {
 
     /// Strict exact-match parser for classifier output. Accepts either:
     /// - A single token matching a configured rule ID (ignoring surrounding
-    ///   whitespace, quotes/backticks, or a single trailing period), OR
+    ///   whitespace, quotes/backticks, or trailing periods), OR
     /// - A strict JSON object `{"category": "<id>"}`.
     /// Never scans free-form prose for substrings (so responses like
     /// "I cannot classify this as lead; it is other" fail closed to nil).
@@ -83,7 +83,7 @@ final class MessageClassifier {
         while token.count >= 2, let first = token.first, let last = token.last, first == last, wrappers.contains(first) {
             token = String(token.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if token.hasSuffix(".") {
+        while token.hasSuffix(".") {
             token = String(token.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 

@@ -1,10 +1,13 @@
 import Foundation
 
 struct AICompletionOptions: Equatable {
-    var maxTokens: Int?
-    var temperature: Double?
+    /// Hard cap on output tokens. Every request carries one so a hijacked
+    /// prompt can't make the model burn an unbounded number of tokens.
+    var maxTokens: Int = 1024
+    /// Nil leaves the provider default in place.
+    var temperature: Double? = nil
 
-    static let `default` = AICompletionOptions(maxTokens: nil, temperature: nil)
+    static let `default` = AICompletionOptions()
 }
 
 protocol AIClient {

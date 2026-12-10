@@ -40,11 +40,11 @@ final class OpenAIClient: AIClient {
                     messages.append(["role": "user", "content": userMessage])
                     var body: [String: Any] = [
                         "model": model,
-                        "max_tokens": options.maxTokens ?? 1024,
                         "stream": true,
                         "messages": messages,
                     ]
-                    if let temperature = options.temperature {
+                    body[Self.maxTokensKey(for: provider)] = options.maxTokens
+                    if let temperature = options.temperature, Self.acceptsTemperature(model: model) {
                         body["temperature"] = temperature
                     }
                     request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -74,5 +74,23 @@ final class OpenAIClient: AIClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// OpenAI's own API rejects `max_tokens` on reasoning models (o-series,
+    /// gpt-5) and accepts `max_completion_tokens` on every current model.
+    /// OpenRouter and other OpenAI-compatible servers (LiteLLM, local MLX)
+    /// still expect `max_tokens`.
+    static func maxTokensKey(for provider: AIProvider) -> String {
+        provider == .openai ? "max_completion_tokens" : "max_tokens"
+    }
+
+    /// OpenAI reasoning models only accept the default temperature and return
+    /// HTTP 400 for any other value, so it is omitted for them. Matches bare
+    /// and OpenRouter-style (`openai/…`) model IDs.
+    static func acceptsTemperature(model: String) -> Bool {
+        var id = model.lowercased()
+        if let slash = id.lastIndex(of: "/") { id = String(id[id.index(after: slash)...]) }
+        let reasoningPrefixes = ["o1", "o3", "o4", "gpt-5"]
+        return !reasoningPrefixes.contains { id == $0 || id.hasPrefix($0 + "-") || id.hasPrefix($0 + ".") }
     }
 }

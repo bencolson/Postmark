@@ -32,7 +32,7 @@ final class AnthropicClient: AIClient {
 
                     var body: [String: Any] = [
                         "model": model,
-                        "max_tokens": options.maxTokens ?? 1024,
+                        "max_tokens": options.maxTokens,
                         "stream": true,
                         "messages": messages,
                     ]
