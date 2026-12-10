@@ -86,6 +86,7 @@ Open `Postmark.xcodeproj` in Xcode to build, run, or inspect SwiftUI Previews di
 |---------|-------------|
 | `make build` | Debug build (`build/Postmark.app`, embeds Sparkle, signs inside-out) |
 | `make run` | Build and launch Postmark |
+| `make test` | Run the test suite (`swift test`) |
 | `make release` | Optimized universal (`arm64` + `x86_64`) build |
 | `make sign` | Developer ID–signed build (requires `Makefile.local`) |
 | `make release-dmg` | Signed, notarized, stapled `build/Postmark.dmg` |
@@ -96,6 +97,12 @@ Open `Postmark.xcodeproj` in Xcode to build, run, or inspect SwiftUI Previews di
 | `make clean` | Remove build artifacts |
 
 See [docs/RELEASING.md](docs/RELEASING.md) for the versioning, signing, and Sparkle 2 release workflow.
+
+### Tests
+
+`make test` runs the `PostmarkTests` target: unit tests for the MIME parser, prompt isolation, output parsing, AI clients (HTTP stubbed), sanitisers and stores, plus end-to-end triage runs against a fake Mail and a scripted model. The tests need no Mail account, Keychain entries, API keys or network, and they never touch `~/Library/Application Support/Postmark`: under XCTest, `AppPaths` redirects all files to a temp folder. CI runs the suite and an Xcode build on every pull request.
+
+Tests named `testKnownGap_…` record known parser limitations with `XCTExpectFailure`. When one of them starts failing, the gap has been fixed: drop the `XCTExpectFailure` line.
 
 ## Credits & License
 
